@@ -34,10 +34,64 @@ def check_cancel() -> None:
         raise Cancelled("任务已取消")
 
 
+def _cancel_input_lines():
+    if sys.platform != "win32":
+        yield from sys.stdin
+        return
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    try:
+        descriptor = sys.stdin.fileno()
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(descriptor))
+    except (OSError, ValueError):
+        yield from sys.stdin
+        return
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_file_type = kernel32.GetFileType
+    get_file_type.argtypes = [wintypes.HANDLE]
+    get_file_type.restype = wintypes.DWORD
+    if get_file_type(handle) != 3:  # FILE_TYPE_PIPE
+        yield from sys.stdin
+        return
+
+    peek = kernel32.PeekNamedPipe
+    peek.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                     wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD]
+    peek.restype = wintypes.BOOL
+    # A blocking CRT read can prevent NumPy's DLL initialization on Windows.
+    # Binary mode also prevents a trailing CR from causing a blocking lookahead.
+    msvcrt.setmode(descriptor, os.O_BINARY)
+    pending = b""
+    while not CANCELLED.is_set():
+        available = wintypes.DWORD()
+        if not peek(handle, None, 0, None, ctypes.byref(available), None):
+            error = ctypes.get_last_error()
+            if error not in (109, 232, 233):  # Broken, closing, or disconnected pipe.
+                raise ctypes.WinError(error)
+            if pending:
+                yield pending.decode("utf-8", errors="replace")
+            return
+        if not available.value:
+            CANCELLED.wait(0.05)
+            continue
+        chunk = os.read(descriptor, min(available.value, 4096))
+        if not chunk:
+            if pending:
+                yield pending.decode("utf-8", errors="replace")
+            return
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            yield line.decode("utf-8", errors="replace")
+
+
 def watch_cancel() -> None:
     if sys.stdin is None:
         return
-    for line in sys.stdin:
+    for line in _cancel_input_lines():
         if line.strip() == "cancel":
             CANCELLED.set()
             with CHILD_LOCK:

@@ -62,4 +62,7 @@ if(NATIVE_BUILD_TESTS)
     target_compile_options(native-backend-protocol PRIVATE /W4 /permissive- /utf-8 /EHsc)
   endif()
   add_test(NAME native-backend-capabilities COMMAND native-backend-protocol)
+  add_test(NAME native-dpi-layout COMMAND offline-subtitles-native --layout-smoke
+    "${CMAKE_CURRENT_BINARY_DIR}/native-layout-report.json")
+  set_tests_properties(native-dpi-layout PROPERTIES TIMEOUT 30)
 endif()

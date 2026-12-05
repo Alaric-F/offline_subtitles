@@ -54,6 +54,7 @@ jobs:
             dist/native-develop/verification
             build/native-layout-*/verification
             build/native-develop/Testing/Temporary/LastTest.log
+            build/native-develop/native-layout-report.json
           if-no-files-found: ignore
           retention-days: 3
       - name: Upload separate development components

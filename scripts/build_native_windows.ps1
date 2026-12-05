@@ -15,6 +15,7 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 }
 $FfmpegDirectory = (Resolve-Path -LiteralPath $FfmpegDirectory).Path
 $FfmpegLicense = (Resolve-Path -LiteralPath $FfmpegLicense).Path
+$env:PATH = $FfmpegDirectory + [System.IO.Path]::PathSeparator + $env:PATH
 foreach ($Name in @('ffmpeg.exe','ffprobe.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $FfmpegDirectory $Name))) { throw "Missing $Name" }
 }
@@ -32,7 +33,7 @@ Invoke-Checked $Python @('-m', 'pip', 'install', $TorchRequirement, '--index-url
 Invoke-Checked $Python @('-m', 'pip', 'install', '-r', 'requirements-backend-dev.txt')
 Invoke-Checked $Python @('-m', 'pip', 'check')
 Invoke-Checked $Python @('-c', "import importlib.util; assert importlib.util.find_spec('PySide6') is None, 'Use an isolated backend environment without PySide6'")
-Invoke-Checked $Python @('-m', 'pytest', '-q', 'tests/test_core.py', 'tests/test_pipeline.py', 'tests/test_cancel_pipe.py', 'tests/test_backends.py', 'tests/test_worker_initialization.py', 'tests/test_native_validation.py')
+Invoke-Checked $Python @('-m', 'pytest', '-q', 'tests/test_core.py', 'tests/test_pipeline.py', 'tests/test_cancel_pipe.py', 'tests/test_backends.py', 'tests/test_worker_initialization.py', 'tests/test_native_validation.py', 'tests/test_timeline.py')
 if (-not $ModelPath) {
     Invoke-Checked $Python @('scripts/prepare_assets.py', '--ffmpeg-dir', $FfmpegDirectory, '--ffmpeg-license', $FfmpegLicense)
     $ModelPath = Join-Path $Root 'assets/models/whisper/base.pt'

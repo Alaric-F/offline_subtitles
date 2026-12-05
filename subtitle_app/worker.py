@@ -14,7 +14,7 @@ import wave
 
 from .backends import Recognizer, get_recognizer
 from .core import (Segment, asset_root, clean_text, executable, extract_command,
-                   parse_probe, read_json, render_srt, subprocess_flags, write_srt)
+                   parse_probe, read_json, render_srt, subprocess_flags, timeline_origin, write_srt)
 
 CANCELLED = threading.Event()
 CHILD_LOCK = threading.Lock()
@@ -109,12 +109,13 @@ def probe(video: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path) -> None:
+def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path,
+            timeline_start: float = 0.0) -> None:
     global CHILD
     with (log_dir / "ffmpeg.log").open("w", encoding="utf-8") as error_log:
         with CHILD_LOCK:
             check_cancel()
-            CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav),
+            CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav, timeline_start),
                                      stdout=subprocess.PIPE, stderr=error_log, text=True,
                                      encoding="utf-8", **subprocess_flags())
             process = CHILD
@@ -180,12 +181,13 @@ def run_job(config: dict) -> None:
         raise ValueError("不支持的设备")
     executable("ffmpeg")
     emit("progress", stage="检查音轨", percent=0)
-    tracks, duration = parse_probe(probe(video))
+    media_info = probe(video)
+    tracks, duration = parse_probe(media_info)
     track = int(config["track"])
     if track not in {t.index for t in tracks}:
         raise ValueError("所选音轨已不存在，请重新读取视频")
     wav = out / "audio.wav"
-    extract(video, track, wav, duration, out)
+    extract(video, track, wav, duration, out, timeline_origin(media_info))
     emit("progress", stage="音轨提取完成", percent=14)
     segments = recognize(wav, model_path, language, config["device"], backend)
     cleaned = [Segment(s.start, s.end, clean_text(s.text, config["markers"])) for s in segments]

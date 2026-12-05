@@ -102,9 +102,34 @@ def parse_probe(data: dict) -> tuple[list[AudioTrack], float | None]:
     return tracks, duration
 
 
-def extract_command(ffmpeg: Path, video: Path, track: int, wav: Path) -> list[str]:
-    return [str(ffmpeg), "-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i", str(video),
-            "-map", f"0:{track}", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+def timeline_origin(data: dict) -> float:
+    """The common playback zero, rather than the selected audio stream's zero."""
+    def finite(value) -> float | None:
+        try:
+            number = float(value)
+            return number if math.isfinite(number) else None
+        except (TypeError, ValueError):
+            return None
+
+    origin = finite(data.get("format", {}).get("start_time"))
+    if origin is not None:
+        return origin
+    starts = [number for stream in data.get("streams", [])
+              if (number := finite(stream.get("start_time"))) is not None]
+    return min(starts, default=0.0)
+
+
+def extract_command(ffmpeg: Path, video: Path, track: int, wav: Path,
+                    timeline_start: float = 0.0) -> list[str]:
+    if not math.isfinite(timeline_start):
+        raise ValueError("无效的媒体时间轴起点")
+    # WAV has no presentation timestamps. Materialize the source playback timeline
+    # as samples, including leading silence and timestamp gaps. An explicit origin
+    # avoids FFmpeg rebasing MPEG-TS to the selected stream's start time.
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+            "-copyts", "-itsoffset", f"{-timeline_start:.9f}", "-i", str(video),
+            "-map", f"0:{track}", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000",
+            "-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le",
             "-progress", "pipe:1", "-nostats", str(wav)]
 
 

@@ -4,6 +4,19 @@ develop 分支正在将桌面界面迁移到 Win32/C++17。此阶段使用一个
 
 这是供开发验证的组件布局，实际 Windows 检查以对应 Actions 运行记录为准。CUDA 组件仍包含所需 PyTorch/CUDA 库，体积和目标显卡兼容性需要分别验证。
 
+## 已完成的 Windows CPU 验证
+
+develop 提交 f19bb18 的[组件构建](https://github.com/Alaric-F/offline_subtitles/actions/runs/47540716058)已成功完成。
+
+- C++ 进程协议与后端能力测试共 2 项通过。
+- Python 检查共 17 项通过、5 项跳过。跳过的 5 项依赖真实 FFmpeg，执行时该目录尚未加入测试搜索路径，后续冻结后端的真实样片检查已执行。
+- 冻结后端通过能力查询、无 Qt 检查、资产 SHA-256 深度校验，以及中文自定义文件名 .pt 的真实 CPU 推理。
+- 双音轨英文短样片成功生成字幕，选取流索引 2，输入视频和模型哈希保持一致，临时 WAV 已清理。
+- 验证器保持 stdin 管道开启到进程退出，stdout/stderr 独立排空，相关管道回归和超时日志检查通过。
+- C++ 界面成功启动并生成 BMP 截图。界面中的完整交互流程、CUDA、干净设备断网和用户长素材仍待验收。
+
+[CPU 开发组件合集](https://github.com/Alaric-F/offline_subtitles/actions/runs/47540716058/artifacts/15941194055)为 420,593,146 字节，约 420.6 MB，包含独立 app、CPU 后端、模型 ZIP 和校验清单。各组件精确大小及 SHA-256 见合集内 native-dev-components.json。此数值对应 CPU 开发版，CUDA 组件大小需要单独构建测量。构建产物按 3 天保留。
+
 ## 目录布局
 
     OfflineSubtitlesNative/

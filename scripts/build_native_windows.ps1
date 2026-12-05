@@ -91,4 +91,18 @@ Invoke-Checked $Python @('scripts/package_native_components.py', $Layout, '--bac
 $null = [System.IO.Directory]::CreateDirectory((Split-Path -Parent $OutputDirectory))
 [System.IO.Directory]::Move($Stage, $OutputDirectory)
 Write-Host "Native development build: $OutputDirectory"
+$Components = Get-Content -LiteralPath (Join-Path $OutputDirectory 'packages/native-dev-components.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$Validation = Get-Content -LiteralPath (Join-Path $OutputDirectory 'verification/report.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$PublicEvidence = [ordered]@{
+    native_executable_bytes = (Get-Item -LiteralPath (Join-Path $OutputDirectory 'OfflineSubtitlesNative/offline-subtitles-native.exe')).Length
+    worker_executable_bytes = (Get-Item -LiteralPath (Join-Path $OutputDirectory 'OfflineSubtitlesNative/backends/whisper/subtitle-worker.exe')).Length
+    components = $Components.components
+    validation = [ordered]@{
+        execution = $Validation.execution
+        automated_checks_passed = $Validation.automated_checks_passed
+        checks = $Validation.checks
+        manual_gpu_and_clean_machine_acceptance = $Validation.manual_gpu_and_clean_machine_acceptance
+    }
+}
+Write-Host ($PublicEvidence | ConvertTo-Json -Depth 10)
 Write-Host 'Choose app, one backend component, and a model component. GPU hardware acceptance is separate.'

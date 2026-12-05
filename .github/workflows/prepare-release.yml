@@ -1,0 +1,46 @@
+name: Prepare split download for an existing build
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Successful build containing the verified 7z archive'
+        required: true
+        default: '47507888418'
+      release_tag:
+        description: 'Existing draft release to receive the download files'
+        required: true
+        default: v0.1.0
+permissions:
+  contents: write
+  actions: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OfflineSubtitles-windows-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+          path: source
+      - name: Verify and split the existing archive
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sha256sum --check OfflineSubtitles-windows-x64.7z.sha256
+          mkdir ../release-files
+          split --bytes=1024M --numeric-suffixes=1 --suffix-length=3 OfflineSubtitles-windows-x64.7z ../release-files/OfflineSubtitles-windows-x64.7z.
+          cat ../release-files/*.7z.* | sha256sum | cut -d ' ' -f 1 > ../reassembled.sha256
+          cut -d ' ' -f 1 OfflineSubtitles-windows-x64.7z.sha256 > ../original.sha256
+          cmp ../original.sha256 ../reassembled.sha256
+          cd ../release-files
+          sha256sum *.7z.* > SHA256SUMS
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" release-files/* --repo "$GITHUB_REPOSITORY"

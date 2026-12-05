@@ -125,15 +125,21 @@ CUDA 运行库体积较大，便携包预计是 GB 级；这不是一个几十 M
 .\.venv-win\Scripts\python.exe scripts\package_release.py dist\OfflineSubtitles
 ```
 
-生成 ZIP 及 SHA-256 文件。压缩脚本不覆盖同名 ZIP。
+生成 ZIP 及 SHA-256 文件。需要更小的 GPU 下载包时，可安装 7-Zip 并使用更强的 LZMA2 压缩：
+
+```powershell
+.\.venv-win\Scripts\python.exe scripts\package_release.py dist\OfflineSubtitles --format 7z
+```
+
+生成 `.7z` 和对应的 `.sha256` 文件，保留完整的 CUDA 运行库和模型。压缩通常更耗时，实际大小以构建产物为准。Windows 10 可用 7-Zip 解压，Windows 11 需要支持 7z 的解压工具或系统版本。压缩脚本保留已有的同名归档和校验文件。
 
 ## 云端 Windows 构建
 
 仓库包含 `.github/workflows/windows-build.yml`，使用 `windows-2022` runner。已关闭推送触发，只允许在 Actions 页面手动运行。运行前必须确认剩余免费运行/存储额度，并确保超额付费已禁用，然后勾选 free_usage_confirmed。该勾选项不是账单限额的技术保证。
 FFmpeg 9.1 Windows 静态发行版的下载地址和 SHA-256 已固定，且已与发行方公布的校验值核对；无需手工填写输入。工作流会再次验证下载的文件。
-默认创建含 CUDA 运行库的包，但普通 runner 上只能做 CPU 验证。构建产物与验证记录分别作为 artifacts 保存。
+默认创建含 CUDA 运行库的 7z 包，可通过 `archive_format` 选择 ZIP；普通 runner 上只能做 CPU 验证。构建产物与验证记录分别作为 artifacts 保存。工作流使用 pip 下载缓存复用依赖，依赖安装后的测试和打包仍会执行。
 
-项目要求不使用任何付费功能；运行前应核实可用免费额度及付费限制。首次构建曾主动取消，2026-12-05 的后续构建已通过 Windows EXE 自动检查。实际结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流会对打包后的程序运行真实多音轨英文样片，最后输出 ZIP64 便携包和 SHA-256。Codex Cloud 源码开发环境为 Linux，Windows 构建由 GitHub runner 完成。
+项目要求不使用任何付费功能；运行前应核实可用免费额度及付费限制。首次构建曾主动取消，2026-12-05 的后续构建已通过 Windows EXE 自动检查。实际结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流会对打包后的程序运行真实多音轨英文样片，最后输出所选格式的便携包和 SHA-256，并检查归档完整性。Codex Cloud 源码开发环境为 Linux，Windows 构建由 GitHub runner 完成。
 
 ## Windows 目标机验收
 

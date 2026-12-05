@@ -169,7 +169,7 @@ def recognize(wav: Path, model_name: str, language: str, requested_device: str) 
         raise RuntimeError("加载模型时显存不足。请改用 base 或 CPU。") from exc
     check_cancel()
     # Official Whisper uses tqdm for its audio-frame progress. Hook its module only
-    # inside this disposable worker, retaining Whisper's full-context transcription.
+    # inside this disposable worker, retaining Whisper's long-audio scheduling.
     module = importlib.import_module("whisper.transcribe")
     original = module.tqdm.tqdm
 
@@ -197,9 +197,10 @@ def recognize(wav: Path, model_name: str, language: str, requested_device: str) 
             audio = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
         emit("progress", stage=f"语音转录 · {device}", percent=15)
         with torch.inference_mode():
+            # Avoid feeding a mistaken phrase back into every later audio window.
             result = model.transcribe(audio, language=language, task="transcribe",
                                       fp16=device == "cuda", verbose=False, temperature=0,
-                                      condition_on_previous_text=True)
+                                      condition_on_previous_text=False)
     except torch.cuda.OutOfMemoryError as exc:
         raise RuntimeError("显存不足。4 GB 显卡请改用 base，或选择 CPU；关闭其他占用显存的程序后重试。") from exc
     finally:

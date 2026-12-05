@@ -65,7 +65,7 @@ bool sparse_file(const fs::path& path, std::uint64_t size) {
     return sparse;
 }
 
-std::wstring dacl(const fs::path& path) {
+std::wstring named_dacl(const fs::path& path) {
     PACL acl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     DWORD error = GetNamedSecurityInfoW(const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT,
@@ -106,24 +106,32 @@ ClassicSecurityView classic_security_view(const fs::path& path) {
     return result;
 }
 
-void require_same_dacl(const fs::path& path, const std::wstring& before, const char* message,
-    const ClassicSecurityView* classic_before = nullptr) {
-    // Independent classic getter view, not a claim of an on-disk/raw truth.
-    const auto classic_after = classic_before ? classic_security_view(path) : ClassicSecurityView{};
-    const auto after = dacl(path);
-    if (after != before) {
-        // Disposable test-fixture ACLs only: retain strict equality while making
-        // ACE changes, ordering and descriptor control flags visible in CTest.
-        std::cerr << message << "\nbefore SDDL: " << utf8(before)
-                  << "\nafter SDDL:  " << utf8(after) << '\n';
-        if (classic_before) {
-            std::cerr << "classic GetFileSecurity before control: " << classic_before->control
-                      << "\nclassic GetFileSecurity before SDDL: " << utf8(classic_before->sddl)
-                      << "\nclassic GetFileSecurity after control: " << classic_after.control
-                      << "\nclassic GetFileSecurity after SDDL: " << utf8(classic_after.sddl) << '\n';
-        }
-        throw std::runtime_error(message);
+struct ScopeSecuritySnapshot {
+    ClassicSecurityView classic;
+    std::wstring named_sddl;
+};
+
+ScopeSecuritySnapshot security_snapshot(const fs::path& path) {
+    return {classic_security_view(path), named_dacl(path)};
+}
+
+void require_same_dacl(const fs::path& path, const ScopeSecuritySnapshot& before, const char* message) {
+    const auto after = security_snapshot(path);
+    // GetNamedSecurityInfo may re-present inheritance using the current parent,
+    // without rewriting this object. Its P/ID presentation is diagnostic only.
+    // Keep strict equality of BOTH classic control flags and complete SDDL.
+    const bool changed = after.classic.control != before.classic.control ||
+        after.classic.sddl != before.classic.sddl;
+    if (changed || after.named_sddl != before.named_sddl) {
+        std::cerr << (changed ? message : "GetNamed inheritance presentation changed; classic descriptor unchanged")
+                  << "\nGetNamed before SDDL: " << utf8(before.named_sddl)
+                  << "\nGetNamed after SDDL:  " << utf8(after.named_sddl)
+                  << "\nclassic GetFileSecurity before control: " << before.classic.control
+                  << "\nclassic GetFileSecurity before SDDL: " << utf8(before.classic.sddl)
+                  << "\nclassic GetFileSecurity after control: " << after.classic.control
+                  << "\nclassic GetFileSecurity after SDDL: " << utf8(after.classic.sddl) << '\n';
     }
+    if (changed) throw std::runtime_error(message);
 }
 
 bool user_modify(const fs::path& path, const std::wstring& sid_text, BYTE required_flags) {
@@ -304,15 +312,14 @@ void test_acl_scope() {
     } cleanup{logs, cache};
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
-    const auto root_before = dacl(root), exe_before = dacl(exe);
-    const auto isolated_before = dacl(app_data_directory());
+    const auto root_before = security_snapshot(root), exe_before = security_snapshot(exe);
+    const auto isolated_before = security_snapshot(app_data_directory());
     require(prepare_data_directories_for_user(L"not-a-sid") != ERROR_SUCCESS, "invalid SID was accepted");
     require(prepare_data_directories_for_user(L"S-1-5-32-544") != ERROR_SUCCESS, "group SID was accepted");
     fs::create_directory(logs);
     const auto existing = logs / L"scope-sentinel.txt";
     write(existing, "existing children must not receive helper ACL propagation");
-    const auto existing_classic_before = classic_security_view(existing);
-    const auto existing_before = dacl(existing);
+    const auto existing_before = security_snapshot(existing);
     const auto sid = current_user_sid();
     HANDLE conflict = CreateFileW(logs.c_str(), FILE_LIST_DIRECTORY,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -323,22 +330,23 @@ void test_acl_scope() {
     require(blocked == ERROR_SHARING_VIOLATION &&
         !is_storage_permission_error(std::error_code(blocked, std::system_category())),
         "exclusive target sharing conflict was mistaken for a permission error");
-    require_same_dacl(existing, existing_before, "failed exclusive open changed an existing child ACL", &existing_classic_before);
+    require_same_dacl(existing, existing_before, "failed exclusive open changed an existing child ACL");
     const DWORD result = prepare_data_directories_for_user(sid);
     require(result == ERROR_SUCCESS, "limited logs/cache ACL helper failed in writable test-executable directory");
     require(fs::is_directory(logs) && fs::is_directory(cache), "helper did not prepare actual-executable data directories");
-    require(dacl(root) == root_before && dacl(exe) == exe_before, "helper changed executable or its parent ACL");
-    require(dacl(app_data_directory()) == isolated_before, "helper incorrectly used the environment override");
-    require_same_dacl(existing, existing_before, "helper propagated ACL changes to an existing child", &existing_classic_before);
+    require_same_dacl(root, root_before, "helper changed its executable directory ACL");
+    require_same_dacl(exe, exe_before, "helper changed its executable ACL");
+    require_same_dacl(app_data_directory(), isolated_before, "helper incorrectly used the environment override");
+    require_same_dacl(existing, existing_before, "helper changed an existing child descriptor");
     const BYTE inherit_flags = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
     require(user_modify(logs, sid, inherit_flags) && user_modify(cache, sid, inherit_flags),
         "helper omitted inheritable user Modify rights");
     const auto future = logs / L"scope-future.txt";
     write(future, "new children inherit user Modify rights");
     require(user_modify(future, sid, INHERITED_ACE), "new child did not inherit user Modify rights");
-    const auto future_before = dacl(future);
+    const auto future_before = security_snapshot(future);
     require(prepare_data_directories_for_user(sid) == ERROR_SUCCESS, "repeat helper call failed");
-    require_same_dacl(existing, existing_before, "helper propagated ACL changes to an existing child", &existing_classic_before);
+    require_same_dacl(existing, existing_before, "helper changed an existing child descriptor");
     require_same_dacl(future, future_before, "repeat helper changed a child created after the first grant");
     require(DeleteFileW(existing.c_str()) != FALSE, "could not remove helper scope sentinel");
     require(DeleteFileW(future.c_str()) != FALSE, "could not remove future-inheritance sentinel");

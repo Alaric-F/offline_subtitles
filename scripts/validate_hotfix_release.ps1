@@ -91,6 +91,9 @@ foreach ($BaselineName in @('original', 'diagnostic')) {
             if ((Get-FileHash (Join-Path $Installed $Exe) -Algorithm SHA256).Hash -ne $Before[$Exe]) { throw "Automatic failure rollback mismatch: $Exe" }
         }
         @{failure_returncode=$FaultExit; both_original_exes_restored=1} | ConvertTo-Json | Set-Content public-evidence/failure-rollback.json -Encoding UTF8
+        # The injected read-only attribute is also copied into fault-test backups.
+        # Start the normal install/rollback checks with fresh, unmodified backups.
+        Get-ChildItem -LiteralPath $Installed -Directory -Filter '.offline-subtitles-hotfix-*' | Remove-Item -Recurse -Force
     }
     Invoke-Checked 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Apply, '-InstalledDirectory', $Installed)
     Invoke-Checked 'python' @('scripts/verify_windows.py', '--bundle', $Installed, '--sample-video', 'artifacts/windows-sample.mkv',

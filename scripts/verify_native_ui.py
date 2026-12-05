@@ -92,6 +92,32 @@ class WindowsUI:
         self.kernel.GlobalFlags.restype = wintypes.UINT
         self.kernel.GlobalFree.argtypes = [wintypes.HANDLE]
         self.kernel.GlobalFree.restype = wintypes.HANDLE
+        self.kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        self.kernel.CreateFileW.restype = wintypes.HANDLE
+        self.kernel.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        self.kernel.ReadFile.restype = wintypes.BOOL
+        self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.kernel.CloseHandle.restype = wintypes.BOOL
+
+    def task_status(self, marker):
+        # Permit atomic marker replacement while observing the current job.
+        # A normal CRT file open can deny deletion and interfere with MoveFileEx.
+        handle = self.kernel.CreateFileW(str(marker), 0x80000000, 7, None, 3, 0, None)
+        if handle == ctypes.c_void_p(-1).value:
+            error = ctypes.get_last_error()
+            if error in (2, 3, 32):
+                return None
+            raise ctypes.WinError(error)
+        try:
+            content = ctypes.create_string_buffer(4096)
+            size = wintypes.DWORD()
+            if not self.kernel.ReadFile(handle, content, len(content), ctypes.byref(size), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return json.loads(content.raw[:size.value]).get('status')
+        finally:
+            self.kernel.CloseHandle(handle)
 
     def text(self, window):
         size = self.user.GetWindowTextLengthW(window) + 1
@@ -395,7 +421,8 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             config_path, config = wait_for(lambda: new_config(before_jobs), process, 15, 'recording changed-target rejection')
             assert config['overwrite'] is True and config['overwrite_expected_sha256'] == expected['sha256']
             assert config['output_name'] == target.name and Path(config['output_dir']).resolve() == custom_dir
-            wait_for(lambda: ui.user.IsWindowEnabled(generate) and not app.children(recursive=True),
+            wait_for(lambda: ui.user.IsWindowEnabled(generate) and not app.children(recursive=True)
+                     and ui.task_status(config_path.parent / '.task.json') == 'failed',
                      process, 30, 'rejecting a target changed during confirmation')
             assert '处理失败，详情见日志' in ui.static_texts(window), 'Changed target was not rejected by the UI'
             logs = Path(config['log_dir'])
@@ -449,7 +476,8 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
                     request_time = time.monotonic()
                 if not eta_observed:
                     eta_observed = any('预计剩余约' in value for value in ui.static_texts(window))
-                if ui.user.IsWindowEnabled(generate) and not children:
+                if (ui.user.IsWindowEnabled(generate) and not children
+                        and ui.task_status(log_dir / '.task.json') in ('success', 'failed')):
                     break
                 time.sleep(.05)
             else:

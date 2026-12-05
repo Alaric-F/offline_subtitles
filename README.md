@@ -4,13 +4,15 @@
 最终范围：中文音轨生成中文 SRT，英文音轨生成英文 SRT；不包含翻译模型、互译或双语输出。
 
 **交付状态：Windows x64 便携包已构建，打包后的 EXE 已通过资产校验、CPU 模型推理、GUI 启动和真实多音轨英文样片转录检查。**
-Windows 干净设备、断网和 NVIDIA GPU 的实际验收仍待完成。Linux 源码验证记录见 [VALIDATION.md](VALIDATION.md)，最新 Windows 自动检查见[构建记录](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)。
+Windows 干净设备、断网和 NVIDIA GPU 的实际验收仍待完成。Linux 源码验证记录见 [VALIDATION.md](VALIDATION.md)，最新 Windows 自动检查见[构建记录](https://github.com/Alaric-F/offline_subtitles/actions/runs/47507888418)。
 
 ## 下载便携包
 
-在[已验证的 Windows 构建页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)的 Artifacts 区域下载 `OfflineSubtitles-windows-x64`，其中包含便携 ZIP 和 SHA-256 校验文件，约 3.62 GB。GitHub 下载构建产物需要登录，产物按当前配置保留 7 天。
+GPU 紧凑包约 **2.25 GB**，相比此前约 3.62 GB 的 ZIP 包减少约 **38%**。在构建页面的 Artifacts 区域下载 `OfflineSubtitles-windows-x64`，其中包含便携 `.7z` 和 SHA-256 校验文件。GitHub 下载构建产物需要登录，产物按当前配置保留 7 天。[打开已验证的下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47507888418)
 
-解压下载的产物，再解压其中的便携 ZIP，保留完整的 `OfflineSubtitles` 目录，双击 `OfflineSubtitles.exe` 启动。包内包含多语言 `base` 模型、FFmpeg 和 CUDA 运行库。
+先解压下载的外层 ZIP，再使用支持 7z 的工具解压其中的 `OfflineSubtitles-windows-x64.7z`。Windows 10 可使用 7-Zip。保留完整的 `OfflineSubtitles` 目录，双击 `OfflineSubtitles.exe` 启动。包内包含多语言 `base` 模型、FFmpeg 和 CUDA 运行库。[7-Zip 官方网站](https://www.7-zip.org/)
+
+需要使用 Windows 内置 ZIP 解压的用户，也可下载前一版约 3.62 GB 的 ZIP 包。[打开 ZIP 下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)
 
 ## 界面预览
 
@@ -125,19 +127,19 @@ CUDA 运行库体积较大，便携包预计是 GB 级；这不是一个几十 M
 .\.venv-win\Scripts\python.exe scripts\package_release.py dist\OfflineSubtitles
 ```
 
-生成 ZIP 及 SHA-256 文件。需要更小的 GPU 下载包时，可安装 7-Zip 并使用更强的 LZMA2 压缩：
+生成 ZIP 及 SHA-256 文件。需要更小的 GPU 下载包时，可安装 7-Zip，使用 `--format 7z` 选择更强的 LZMA2 压缩。
 
 ```powershell
 .\.venv-win\Scripts\python.exe scripts\package_release.py dist\OfflineSubtitles --format 7z
 ```
 
-生成 `.7z` 和对应的 `.sha256` 文件，保留完整的 CUDA 运行库和模型。压缩通常更耗时，实际大小以构建产物为准。Windows 10 可用 7-Zip 解压，Windows 11 需要支持 7z 的解压工具或系统版本。压缩脚本保留已有的同名归档和校验文件。
+生成 `.7z` 和对应的 `.sha256` 文件，保留完整的 CUDA 运行库和模型。压缩自动使用可用 CPU 线程，通常更耗时，实际大小以构建产物为准。Windows 10 可用 7-Zip 解压，Windows 11 需要支持 7z 的解压工具或系统版本。压缩脚本保留已有的同名归档和校验文件。
 
 ## 云端 Windows 构建
 
 仓库包含 `.github/workflows/windows-build.yml`，使用 `windows-2022` runner。已关闭推送触发，只允许在 Actions 页面手动运行。运行前必须确认剩余免费运行/存储额度，并确保超额付费已禁用，然后勾选 free_usage_confirmed。该勾选项不是账单限额的技术保证。
 FFmpeg 9.1 Windows 静态发行版的下载地址和 SHA-256 已固定，且已与发行方公布的校验值核对；无需手工填写输入。工作流会再次验证下载的文件。
-默认创建含 CUDA 运行库的 7z 包，可通过 `archive_format` 选择 ZIP；普通 runner 上只能做 CPU 验证。构建产物与验证记录分别作为 artifacts 保存。工作流使用 pip 下载缓存复用依赖，依赖安装后的测试和打包仍会执行。
+默认创建含 CUDA 运行库的 7z 包，可通过 `archive_format` 选择 ZIP。普通 runner 上只能做 CPU 验证。构建产物与验证记录分别作为 artifacts 保存。工作流使用 pip 下载缓存复用依赖，依赖安装后的测试和打包仍会执行。
 
 项目要求不使用任何付费功能；运行前应核实可用免费额度及付费限制。首次构建曾主动取消，2026-12-05 的后续构建已通过 Windows EXE 自动检查。实际结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流会对打包后的程序运行真实多音轨英文样片，最后输出所选格式的便携包和 SHA-256，并检查归档完整性。Codex Cloud 源码开发环境为 Linux，Windows 构建由 GitHub runner 完成。
 

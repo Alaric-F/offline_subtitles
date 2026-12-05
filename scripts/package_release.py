@@ -35,7 +35,7 @@ def package_release(folder: Path, archive_format: str = 'zip') -> Path:
                 if not seven_zip:
                     raise RuntimeError('7z packaging requires 7-Zip (7z or 7zz on PATH)')
                 subprocess.run([seven_zip, 'a', '-t7z', '-m0=LZMA2', '-mx=7', '-md=64m',
-                                '-mmt=2', '-ms=256m', str(staged_archive), folder.name],
+                                '-mmt=on', '-ms=256m', str(staged_archive), folder.name],
                                cwd=folder.parent, check=True)
             with staged_archive.open('rb') as file:
                 digest = hashlib.file_digest(file, 'sha256').hexdigest()

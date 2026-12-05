@@ -8,7 +8,7 @@ on:
         required: true
         default: false
       archive_format:
-        description: '7z uses stronger compression; ZIP works with the built-in Windows extractor'
+        description: '7z uses stronger compression. ZIP works with the built-in Windows extractor'
         type: choice
         required: true
         default: '7z'

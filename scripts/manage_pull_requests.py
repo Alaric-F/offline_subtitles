@@ -97,7 +97,7 @@ def require_merge_policy(client: GitHub) -> None:
         )
         if correct_check and parameters.get("strict_required_status_checks_policy"):
             ruleset = client.repo("GET", f"rulesets/{rule['ruleset_id']}")
-            if ruleset.get("enforcement") == "active" and ruleset.get("bypass_actors") == []:
+            if ruleset.get("enforcement") == "active" and ruleset.get("current_user_can_bypass") == "never":
                 return
     try:
         protection = client.repo("GET", f"branches/{BASE}/protection")
@@ -173,7 +173,7 @@ def refresh_from_main(client: GitHub, pull: dict) -> bool:
         raise
     for _ in range(15):
         if current_head(client, head["ref"]) != head["sha"]:
-            # GITHUB_TOKEN pushes do not trigger push/PR workflows. Dispatching
+            # GITHUB_TOKEN pushes do not reliably trigger validation. Dispatching
             # is deliberate and avoids a PR waiting forever for its new checks.
             client.repo("POST", f"actions/workflows/{CI_WORKFLOW}/dispatches", {"ref": head["ref"]})
             print(f"PR #{pull['number']} updated from main and validation dispatched.")
@@ -224,7 +224,14 @@ def handle_run(client: GitHub, event: dict) -> None:
     workflow = client.repo("GET", f"actions/workflows/{CI_WORKFLOW}")
     if run.get("workflow_id") != workflow["id"]:
         raise RuntimeError("Unexpected workflow identity; no PR mutation permitted.")
-    if current_head(client, branch) != sha:
+    try:
+        live_head = current_head(client, branch)
+    except ApiError as error:
+        if error.status == 404:
+            print("Source branch was deleted; no PR mutation needed.")
+            return
+        raise
+    if live_head != sha:
         print("Run belongs to an older branch head; no PR mutation needed.")
         return
     pull = ensure_pull_request(client, branch, sha)
@@ -270,6 +277,47 @@ def handle_main_push(client: GitHub, event: dict) -> None:
         refresh_from_main(client, pull)
 
 
+
+def reconcile(client: GitHub) -> None:
+    """Recover dropped events and main updates completed by native auto-merge."""
+    require_merge_policy(client)
+    page = 1
+    while True:
+        branches = client.repo("GET", "branches?" + urlencode({"per_page": 100, "page": page}))
+        for branch in branches:
+            name, sha = branch["name"], branch["commit"]["sha"]
+            if not managed_branch(name):
+                continue
+            pull = ensure_pull_request(client, name, sha)
+            if not pull or not valid_pull_request(client, pull, name, sha):
+                continue
+            if pull.get("mergeable") is False:
+                continue
+            if refresh_from_main(client, pull):
+                continue
+            query = urlencode({"branch": name, "head_sha": sha, "per_page": 1})
+            runs = client.repo("GET", f"actions/workflows/{CI_WORKFLOW}/runs?{query}")["workflow_runs"]
+            if not runs:
+                client.repo("POST", f"actions/workflows/{CI_WORKFLOW}/dispatches", {"ref": name})
+                continue
+            run = runs[0]
+            if run.get("head_sha") != sha or not same_repository(run.get("head_repository", {}), client.repository):
+                continue
+            # Some GitHub.com rollouts create approval-required PR runs for bot
+            # events. Dispatch the same trusted-branch CI explicitly; do not
+            # approve an external workflow or execute a fork with a write token.
+            approval_required = run.get("conclusion") == "action_required" or (
+                run.get("event") == "pull_request" and run.get("status") == "waiting")
+            if approval_required:
+                client.repo("POST", f"actions/workflows/{CI_WORKFLOW}/dispatches", {"ref": name})
+            else:
+                action = "completed" if run.get("status") == "completed" else "requested"
+                handle_run(client, {"action": action, "workflow_run": run})
+        if len(branches) < 100:
+            break
+        page += 1
+
+
 def main() -> None:
     client = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -284,6 +332,13 @@ def main() -> None:
             handle_main_push(client, {"ref": f"refs/heads/{BASE}"})
     elif os.environ["GITHUB_EVENT_NAME"] == "push":
         handle_main_push(client, event)
+    elif os.environ["GITHUB_EVENT_NAME"] in {"schedule", "workflow_dispatch"}:
+        try:
+            reconcile(client)
+        except ConfigurationError as error:
+            if os.environ["GITHUB_EVENT_NAME"] != "schedule":
+                raise
+            print(f"Automatic reconciliation is not enabled: {error}")
     else:
         raise ValueError("Unsupported automation event")
 

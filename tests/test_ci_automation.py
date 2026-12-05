@@ -21,7 +21,7 @@ class FakeGitHub:
         self.protected = True
         self.strict = True
         self.check_app = automation.ACTIONS_APP_ID
-        self.bypass = []
+        self.bypass = "never"
         self.behind = 0
         self.writes = []
         self.calls = []
@@ -29,6 +29,8 @@ class FakeGitHub:
         self.change_on_last_read = False
         self.no_pull = False
         self.create_forbidden = False
+        self.latest_run = None
+        self.no_run = False
         self.pull = {
             "number": 4, "node_id": "PR_example", "state": "open", "draft": False,
             "head": {"ref": BRANCH, "sha": SHA, "repo": {"full_name": REPO}},
@@ -43,6 +45,11 @@ class FakeGitHub:
             return {"private": False, "default_branch": "main", "allow_auto_merge": self.auto_allowed}
         if path == "actions/workflows/ci.yml":
             return {"id": 42}
+        if path.startswith("actions/workflows/ci.yml/runs?"):
+            run = self.latest_run if self.latest_run is not None else event()["workflow_run"]
+            return {"workflow_runs": [] if self.no_run else [deepcopy(run)]}
+        if path.startswith("branches?"):
+            return [{"name": BRANCH, "commit": {"sha": self.head}}]
         if path == "branches/main":
             return {"protected": self.protected}
         if path == "branches/feature%2Fexample":
@@ -53,7 +60,7 @@ class FakeGitHub:
                 "required_status_checks": [{"context": "Required validation", "integration_id": self.check_app}],
             }}]
         if path == "rulesets/9":
-            return {"enforcement": "active", "bypass_actors": self.bypass}
+            return {"enforcement": "active", "current_user_can_bypass": self.bypass}
         if path == "branches/main/protection":
             raise automation.ApiError(403, "Resource not accessible by integration")
         if path.startswith("pulls?"):
@@ -94,6 +101,7 @@ def event(action="completed", conclusion="success"):
     return {"action": action, "workflow_run": {
         "head_branch": BRANCH, "head_sha": SHA, "head_repository": {"full_name": REPO},
         "event": "push", "workflow_id": 42, "conclusion": conclusion,
+        "status": "completed" if action == "completed" else "in_progress",
     }}
 
 
@@ -130,7 +138,7 @@ def test_nonpassing_run_never_requests_merge(conclusion):
 
 @pytest.mark.parametrize("setting,value", [
     ("auto_allowed", False), ("protected", False), ("strict", False),
-    ("check_app", 1), ("bypass", [{"actor_type": "Integration", "actor_id": 15368}]),
+    ("check_app", 1), ("bypass", "always"), ("bypass", "pull_requests_only"), ("bypass", None),
 ])
 def test_unverified_or_bypassable_policy_fails_closed(setting, value):
     client = FakeGitHub()
@@ -196,4 +204,62 @@ def test_unexpected_workflow_identity_is_rejected():
     payload["workflow_run"]["workflow_id"] = 123
     with pytest.raises(RuntimeError, match="workflow identity"):
         automation.handle_run(client, payload)
+    assert not client.writes
+
+
+def test_reconciliation_recovers_a_lost_completion_and_opens_missing_pr():
+    client = FakeGitHub()
+    client.no_pull = True
+    automation.reconcile(client)
+    assert [path for _, path, _ in client.writes] == ["pulls", "graphql"]
+    assert "expectedHeadOid" in client.writes[-1][2]["query"]
+
+
+def test_reconciliation_after_late_native_merge_refreshes_remaining_pr():
+    client = FakeGitHub()
+    client.behind = 1
+    client.pull["auto_merge"] = {"enabled_by": {"login": "github-actions[bot]"}}
+    automation.reconcile(client)
+    assert [path for _, path, _ in client.writes] == [
+        "pulls/4/update-branch", "actions/workflows/ci.yml/dispatches",
+    ]
+
+
+def test_reconciliation_does_not_use_an_older_success_after_latest_failure():
+    client = FakeGitHub()
+    client.latest_run = event(conclusion="failure")["workflow_run"]
+    automation.reconcile(client)
+    assert not client.writes
+
+
+def test_reconciliation_dispatches_ci_for_a_missed_push():
+    client = FakeGitHub()
+    client.no_run = True
+    automation.reconcile(client)
+    assert [(method, path) for method, path, _ in client.writes] == [
+        ("POST", "actions/workflows/ci.yml/dispatches"),
+    ]
+
+
+def test_bot_pr_approval_state_uses_read_only_ci_dispatch_not_workflow_approval():
+    client = FakeGitHub()
+    client.latest_run = event(conclusion="action_required")["workflow_run"]
+    client.latest_run["event"] = "pull_request"
+    automation.reconcile(client)
+    assert [(method, path) for method, path, _ in client.writes] == [
+        ("POST", "actions/workflows/ci.yml/dispatches"),
+    ]
+
+
+def test_deleted_source_branch_is_a_noop(monkeypatch):
+    client = FakeGitHub()
+    original = client.repo
+
+    def deleted(method, path="", data=None):
+        if path == "branches/feature%2Fexample":
+            raise automation.ApiError(404, "Branch not found")
+        return original(method, path, data)
+
+    monkeypatch.setattr(client, "repo", deleted)
+    automation.handle_run(client, event())
     assert not client.writes

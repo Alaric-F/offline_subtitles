@@ -18,11 +18,13 @@
 
 只管理本仓库的 `develop` 和 `feature/**` → `main`。`integrate/**` 和 `ci/**` 会测试，但不擅自开启自动 PR；用于基础验收和流程自身的首次部署。fork PR 会以只读权限测试，不参与自动合并。
 
-受信任的默认分支 `Managed pull requests` 工作流监听 CI 事件，不检出、不执行待合并分支的脚本，也不下载其产物。它为当前源提交创建或复用 PR。默认分支保护必须可核验，缺少保护、strict 检查或对应 Actions 来源时停止，保留 PR。
+受信任的默认分支 `Managed pull requests` 工作流监听 CI 事件，不检出、不执行待合并分支的脚本，也不下载其产物。它为当前源提交创建或复用 PR。默认分支保护必须可核验，缺少保护、strict 检查或对应 Actions 来源时停止，保留 PR。规则集还必须报告当前 Actions 调用者 `current_user_can_bypass=never`；不把无管理权限时省略的 bypass 列表误当成空列表。
 
 检查仍在运行时启用 GitHub 原生 auto-merge，让服务器等待必需检查。若首次接管的 PR 已经全部通过，则通过 GitHub 的受保护合并接口提交准确的 `expectedHeadOid`；同样不能绕过 strict 检查。出现新提交、冲突、失败、草稿或关闭状态时不使用旧的成功结果合并。
 
-main 更新后，落后的受管理 PR 会按 `expected_head_sha` 更新分支，再显式 dispatch CI。显式触发是必要的：`GITHUB_TOKEN` 创建 PR 或更新分支通常不会再次触发 push / PR 工作流。分支更新冲突时停止，不强推。合并保留 merge commit，便于 develop 长期同步与回退。
+main 更新后，落后的受管理 PR 会按 `expected_head_sha` 更新分支，再显式 dispatch CI。显式触发是必要的：`GITHUB_TOKEN` 更新分支的 push 事件通常被抑制；部分 GitHub.com 版本会为机器人 PR 事件生成待审批 workflow。补偿流程会显式 dispatch 同一受管理分支的只读 CI，不批准外部 workflow。分支更新冲突时停止，不强推。合并保留 merge commit，便于 develop 长期同步与回退。
+
+每个分支的事件分别排队；另外配置每 15 分钟一次的轻量状态核对（实际调度可能延迟，也可手动运行）。它检查受管理分支的最新 CI 状态，补建遗漏的 PR，并在原生 auto-merge 晚于回调完成时继续更新其余 PR，避免机器人合并未触发 main push 后停滞。没有代码变化时不重复构建组件。
 
 ## 一次性仓库配置
 

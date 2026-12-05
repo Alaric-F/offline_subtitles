@@ -38,6 +38,7 @@ Copy-Item 'README.md', 'VALIDATION.md', 'LICENSE' $Dest -Force
 Invoke-Checked $Python @('scripts\collect_licenses.py', (Join-Path $Dest 'licenses'))
 & $Python -m pip freeze | Set-Content (Join-Path $Dest 'build-environment.txt') -Encoding UTF8
 if ($LASTEXITCODE -ne 0) { throw 'pip freeze failed' }
+Invoke-Checked $Python @('-m', 'pip', 'install', '-r', 'requirements-validation.txt')
 Invoke-Checked $Python @('scripts\verify_windows.py', '--bundle', $Dest)
 # verify_windows produces evidence only for checks actually run on this machine.
 Write-Host "Portable directory: $Dest"

@@ -47,16 +47,34 @@ try {
         if ($Baselines | Where-Object { $_.id -eq $Id }) { continue }
         $DeltaDirectory = Join-Path $Stage ('deltas/' + $Id)
         $null = [System.IO.Directory]::CreateDirectory($DeltaDirectory)
+        # Two isolated processes use separate MSDelta state and output files.
+        # Each generated delta is reconstructed and checked before packaging.
+        $Jobs = @()
+        try {
+            foreach ($Name in $Names) {
+                $Delta = Join-Path $DeltaDirectory ($Name + '.delta')
+                $Jobs += Start-Job -ScriptBlock {
+                    param($Source, $Target, $Delta, $Helper, $Expected)
+                    $ErrorActionPreference = 'Stop'
+                    Add-Type -Path $Helper
+                    [OfflineSubtitlesDelta]::Create($Source, $Target, $Delta)
+                    $Verification = $Delta + '.verify'
+                    [OfflineSubtitlesDelta]::Apply($Source, $Delta, $Verification)
+                    if ((Get-FileHash -LiteralPath $Verification -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Expected) {
+                        throw 'Delta reconstruction checksum mismatch'
+                    }
+                    Remove-Item -LiteralPath $Verification
+                } -ArgumentList (Join-Path $Directory $Name), (Join-Path $TargetDirectory $Name), $Delta, (Join-Path $PSScriptRoot 'msdelta.cs'), $Targets[$Name].sha256
+            }
+            $Jobs | Wait-Job | Receive-Job -ErrorAction Stop
+            if ($Jobs | Where-Object { $_.State -ne 'Completed' }) { throw 'Delta generation failed' }
+        } finally {
+            $Jobs | Stop-Job
+            $Jobs | Remove-Job -Force
+        }
         foreach ($Name in $Names) {
             $Relative = 'deltas/' + $Id + '/' + $Name + '.delta'
             $Delta = Join-Path $Stage $Relative
-            [OfflineSubtitlesDelta]::Create((Join-Path $Directory $Name), (Join-Path $TargetDirectory $Name), $Delta)
-            $Verification = Join-Path $DeltaDirectory ($Name + '.verify')
-            [OfflineSubtitlesDelta]::Apply((Join-Path $Directory $Name), $Delta, $Verification)
-            if ((Get-FileHash -LiteralPath $Verification -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Targets[$Name].sha256) {
-                throw "Delta verification failed: $Id/$Name"
-            }
-            Remove-Item -LiteralPath $Verification
             $Files[$Name].delta = $Relative
             $Files[$Name].delta_sha256 = (Get-FileHash -LiteralPath $Delta -Algorithm SHA256).Hash.ToLowerInvariant()
             Write-Host "$Id/$Name delta $((Get-Item -LiteralPath $Delta).Length) bytes"

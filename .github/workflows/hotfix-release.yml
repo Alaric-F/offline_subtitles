@@ -35,6 +35,11 @@ jobs:
       FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the installer and rollback on small Windows fixtures
+        shell: pwsh
+        run: |
+          ./scripts/test_hotfix_smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Installer preflight failed' }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -108,7 +113,7 @@ jobs:
         run: |
           $Draft = gh release view v0.1.1 --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft
           if ($LASTEXITCODE -ne 0 -or $Draft -ne 'true') { throw 'Hotfix destination must remain a draft release' }
-          gh release upload v0.1.1 dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip.sha256 --repo $env:GITHUB_REPOSITORY
+          gh release upload v0.1.1 dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip.sha256 --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Draft hotfix upload failed' }
       - name: Preserve public fixture evidence
         if: always()

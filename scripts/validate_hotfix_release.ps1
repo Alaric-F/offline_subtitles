@@ -59,6 +59,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Hotfix packaging failed' }
 $Hotfix = 'dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip'
 Assert-Checksum $Hotfix "$Hotfix.sha256"
 Invoke-Checked $SevenZip @('t', $Hotfix)
+# Keep the generated candidate in an unpublished draft even if later acceptance
+# fails, so installer-only corrections do not require rebuilding the application.
+$CandidateDraft = & gh release view v0.1.1 --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft
+if ($LASTEXITCODE -ne 0 -or $CandidateDraft -ne 'true') { throw 'Candidate storage must remain an unpublished draft' }
+Invoke-Checked 'gh' @('release', 'upload', 'v0.1.1', $Hotfix, "$Hotfix.sha256", '--repo', $env:GITHUB_REPOSITORY, '--clobber')
 Expand-Archive -LiteralPath $Hotfix -DestinationPath artifacts/hotfix-package
 Remove-Item -LiteralPath dist/OfflineSubtitles -Recurse -Force
 Remove-Item -LiteralPath $DiagnosticArchive -Force

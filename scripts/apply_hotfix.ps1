@@ -4,6 +4,7 @@
 )
 $ErrorActionPreference = 'Stop'
 $Names = @('OfflineSubtitles.exe', 'subtitle-worker.exe')
+if (-not ('OfflineSubtitlesDelta' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'msdelta.cs') }
 
 function Get-Sha([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -30,7 +31,7 @@ function Save-Journal {
     try {
         [System.IO.File]::WriteAllText($Temporary, ($script:Journal | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
         if (Test-Path -LiteralPath $JournalPath) {
-            [System.IO.File]::Replace($Temporary, $JournalPath, $null)
+            [OfflineSubtitlesDelta]::ReplaceFile($Temporary, $JournalPath)
         } else {
             [System.IO.File]::Move($Temporary, $JournalPath)
         }
@@ -63,7 +64,7 @@ function Restore-Originals {
             [System.IO.File]::Copy((Join-Path $StateDirectory ($Name + '.original')), $Temporary, $false)
             if ((Get-Sha $Temporary) -cne $Original) { throw "回退文件校验失败：$Name" }
             if (Test-Path -LiteralPath $CurrentPath) {
-                [System.IO.File]::Replace($Temporary, $CurrentPath, $null)
+                [OfflineSubtitlesDelta]::ReplaceFile($Temporary, $CurrentPath)
             } else {
                 [System.IO.File]::Move($Temporary, $CurrentPath)
             }
@@ -162,7 +163,6 @@ try {
     }
     if (-not $Baseline) { throw '两个程序文件与受支持的旧版本不匹配。请选择原始 v0.1.0 或诊断更新版本目录。' }
     if ($Baseline.id -cnotmatch '^[a-f0-9]{12}-[a-f0-9]{12}$') { throw '旧版本标识无效。' }
-    if (-not ('OfflineSubtitlesDelta' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'msdelta.cs') }
     Write-Host '正在生成并校验两个修复后的程序文件，请稍候……'
     foreach ($Name in $Names) {
         $Relative = 'deltas/' + $Baseline.id + '/' + $Name + '.delta'
@@ -199,7 +199,7 @@ try {
     $script:Journal.phase = 'applying'
     Save-Journal
     foreach ($Name in $Names) {
-        [System.IO.File]::Replace($TemporaryTargets[$Name], (Join-Path $InstalledDirectory $Name), $null)
+        [OfflineSubtitlesDelta]::ReplaceFile($TemporaryTargets[$Name], (Join-Path $InstalledDirectory $Name))
     }
     foreach ($Name in $Names) {
         if ((Get-Sha (Join-Path $InstalledDirectory $Name)) -cne $Manifest.target.$Name.sha256) { throw "安装校验失败：$Name" }

@@ -5,7 +5,7 @@
 
 **v0.1.1 已修复初始化卡住，提供浅色界面和约 152 KB 的更新包。** 已在最终 Windows 程序上用 23 分 43 秒真实音频完成 CPU 两次转录、取消和工作进程断网验证，并通过原版/诊断版的更新与回退检查。详见 [Windows 验证记录](docs/windows-v0.1.1-validation.md)。GPU 尚无实机验证，字幕仍需校对。
 
-`main` 源码采用 C++/Win32 主界面与独立官方 Whisper 后端，主程序、后端和模型分别管理；组件构建与协议见 [NATIVE_DEVELOP.md](NATIVE_DEVELOP.md)。已发布的 v0.1.1 仍使用 Qt 界面，可作为回退版本。后续功能与 UX 改进通过独立 PR 推进，基础 Windows GUI 实际任务验收仍待完成。
+`main` 源码采用 C++/Win32 主界面与独立官方 Whisper 后端，主程序、后端和模型分别管理；组件构建与协议见 [NATIVE_DEVELOP.md](NATIVE_DEVELOP.md)。已发布的 v0.1.1 仍使用 Qt 界面，可作为回退版本。基础 Windows GUI 的样片、完整材料和取消验收已通过，见 [基础验收记录](docs/windows-native-foundation-validation.md)。文件名、覆盖确认、日志和 ETA 等新行为通过 [PR #2](https://github.com/Alaric-F/offline_subtitles/pull/2) 单独记录验收。
 
 ## v0.1.1 初始化修复与浅色界面
 
@@ -41,7 +41,9 @@ Release 链接支持兼容下载器断点续传和多线程下载，实际速度
 
 截图来自最终打包的 Windows v0.1.1 程序，展示启动后的浅色界面。
 
-## 使用流程
+## v0.1.1 使用流程
+
+以下对应已发布的 Qt 版本。C++ 主线组件的输出与日志规则见 [原生版说明](NATIVE_DEVELOP.md)。
 
 1. 拖入一个本地视频，或点击“选择视频”。
 2. 选择音轨。界面显示 FFprobe 流索引、语言标签、编码、声道和标题；标签缺失时需要手动核对语言。

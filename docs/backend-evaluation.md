@@ -63,4 +63,4 @@ ONNX 评估暂停，不阻塞当前修复和 C++ 改造。只有在同等识别�
 - [c1f43ea 的 CPU 冻结程序回归](https://github.com/Alaric-F/offline_subtitles/actions/runs/47535672038) 已通过：保持三个管道打开时完成初始化，公开短样片连续运行两次、取消、worker 出站网络阻断，以及防火墙状态恢复均通过。未上传程序包，也未使用用户音频。
 - [85a98d3 的原生主程序原型](https://github.com/Alaric-F/offline_subtitles/actions/runs/47536152232) 已通过 MSVC 编译、真实 GUI 启动截图及进程协议回归。协议测试覆盖重复运行、分片 UTF-8、双流输出、协作/强制取消、崩溃后的子进程清理及大量日志，测试耗时约 6.51 秒。它尚未替换正式界面，也未证明最终 ASR 端到端验收通过。
 - `develop` 的组件构建 [f19bb18](https://github.com/Alaric-F/offline_subtitles/actions/runs/47540716058) 已通过。C++ 主程序、无 Qt 的官方 Whisper 后端和模型分别打包；自定义中文文件名 `.pt` 的真实 CPU 推理与短样片转录通过。长音频、完整 GUI 交互和 GPU 验收不能由这项结果代替。
-- 正式修复的完整音频及更新验收由 `hotfix-release.yml` 单独执行；结果以对应运行和发布记录为准。GPU 尚无实机验收。
+- 正式 v0.1.1 修复已经使用用户完整音频完成 Windows CPU 两次转录、取消、worker 出站网络隔离和两种旧版本的安装/回退验收，见 [完整记录](windows-v0.1.1-validation.md)。GPU 尚无实机验收。

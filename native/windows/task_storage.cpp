@@ -437,7 +437,7 @@ PermissionHandle open_permission_directory(
     return handle;
 }
 
-DWORD grant_data_directory_modify(HANDLE directory, PSID sid) {
+DWORD grant_data_directory_modify(HANDLE directory, const fs::path& path, PSID sid) {
     PACL existing = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     DWORD result = GetSecurityInfo(
@@ -463,13 +463,18 @@ DWORD grant_data_directory_modify(HANDLE directory, PSID sid) {
     PermissionLocalMemory owned_updated(updated);
     if (result != ERROR_SUCCESS)
         return result;
-    // These target directory handles are opened with share mode 0 below.
-    // SetSecurityInfo documents that exclusive directory access prevents ACE
-    // propagation to existing children. Future children inherit this Modify ACE.
-    // https://learn.microsoft.com/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo
-    return SetSecurityInfo(
-        directory, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, updated, nullptr);
+    SECURITY_DESCRIPTOR target{};
+    if (!InitializeSecurityDescriptor(&target, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&target, TRUE, updated, FALSE))
+        return GetLastError();
+    // SetFileSecurityW explicitly leaves existing children unchanged. Unlike
+    // SetSecurityInfo, it does not convert their inherited ACEs to explicit ACEs
+    // while this directory is exclusive. New children inherit the Modify ACE.
+    // Both this target and its ancestors remain locked against path replacement.
+    // https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-setfilesecurityw
+    if (!SetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, &target))
+        return GetLastError();
+    return ERROR_SUCCESS;
 }
 
 }  // namespace
@@ -553,15 +558,15 @@ DWORD prepare_data_directories_for_user(const std::wstring& sid_text) noexcept {
                     return error;
             }
         }
-        // Ancestors deny DELETE sharing, keeping the paths stable. Open both
-        // targets exclusively before either update to prevent existing-child
-        // ACE propagation. A sharing conflict leaves both target DACLs unchanged.
+        // Ancestors deny DELETE sharing and both targets are exclusive, keeping
+        // the paths stable for SetFileSecurityW. Open both before either update:
+        // a sharing conflict leaves both target DACLs unchanged.
         auto logs_handle = open_permission_directory(logs, MAXIMUM_ALLOWED, 0);
         auto cache_handle = open_permission_directory(cache, MAXIMUM_ALLOWED, 0);
-        DWORD result = grant_data_directory_modify(logs_handle.value, sid);
+        DWORD result = grant_data_directory_modify(logs_handle.value, logs, sid);
         if (result != ERROR_SUCCESS)
             return result;
-        return grant_data_directory_modify(cache_handle.value, sid);
+        return grant_data_directory_modify(cache_handle.value, cache, sid);
     } catch (const std::bad_alloc&) {
         return ERROR_NOT_ENOUGH_MEMORY;
     } catch (const std::system_error& error) {

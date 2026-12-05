@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -33,6 +34,12 @@ class AudioTrack:
 
 
 def asset_root() -> Path:
+    override = os.environ.get("SUBTITLE_APP_ASSETS")
+    if override:
+        root = Path(override).expanduser()
+        if not root.is_absolute():
+            raise ValueError("SUBTITLE_APP_ASSETS 必须是 assets 目录的绝对路径")
+        return root
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent / "assets"
     return Path(__file__).resolve().parent.parent / "assets"

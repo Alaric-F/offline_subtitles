@@ -205,8 +205,70 @@ def test_explicit_overwrite_replaces_only_complete_subtitle(media, monkeypatch):
     assert not list(out.glob('.subtitle-*'))
 
 
+@pytest.mark.parametrize('change', ['edit', 'replace', 'delete'])
+def test_changed_subtitle_after_ui_confirmation_is_rejected_before_processing(media, monkeypatch, change):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=True)
+    target = out / 'chosen.srt'
+    target.write_bytes(b'old contents')
+    config['overwrite_expected_sha256'] = hashlib.sha256(target.read_bytes()).hexdigest()
+    confirmed_stat = target.stat()
+    # The UI has already confirmed; the backend has not started (e.g. UAC waits).
+    if change == 'replace':
+        replacement = out / 'editor.tmp'
+        replacement.write_bytes(b'new contents')
+        os.replace(replacement, target)
+    elif change == 'delete':
+        target.unlink()
+    else:
+        target.write_bytes(b'new contents')
+        os.utime(target, ns=(confirmed_stat.st_atime_ns, confirmed_stat.st_mtime_ns))
+    monkeypatch.setattr(worker, 'probe', lambda *a: pytest.fail('media processing must not start'))
+    with pytest.raises(FileExistsError, match='确认覆盖后的字幕已删除或内容发生变化'):
+        worker.run_job(config)
+    if change == 'delete':
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b'new contents'
+    assert set(out.iterdir()) == ({target} if change != 'delete' else set())
+
+
+def test_matching_ui_confirmation_hash_allows_atomic_overwrite(media, monkeypatch):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=True)
+    target = out / 'chosen.srt'
+    target.write_bytes(b'confirmed subtitle')
+    config['overwrite_expected_sha256'] = hashlib.sha256(target.read_bytes()).hexdigest()
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, 'new subtitle')])
+    worker.run_job(config)
+    assert 'new subtitle' in target.read_text(encoding='utf-8-sig')
+    assert not list(out.glob('.subtitle-*'))
+
+
+@pytest.mark.parametrize('invalid', [None, '', 'a' * 63, 'z' * 64, 42])
+def test_explicit_invalid_ui_confirmation_cannot_fall_back_to_legacy_overwrite(media, monkeypatch, invalid):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=True,
+                             overwrite_expected_sha256=invalid)
+    target = out / 'chosen.srt'
+    target.write_bytes(b'keep original')
+    monkeypatch.setattr(worker, 'probe', lambda *a: pytest.fail('media processing must not start'))
+    with pytest.raises(ValueError, match='overwrite_expected_sha256'):
+        worker.run_job(config)
+    assert target.read_bytes() == b'keep original'
+    assert set(out.iterdir()) == {target}
+
+
+def test_new_file_ui_request_uses_null_confirmation_hash(media, monkeypatch):
+    tmp, video = media
+    config, out = config_for(tmp, video, overwrite=False, overwrite_expected_sha256=None)
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, 'new subtitle')])
+    worker.run_job(config)
+    assert 'new subtitle' in (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')
+
+
 @pytest.mark.parametrize('overwrite', [False, True])
-def test_external_subtitle_change_during_asr_is_never_overwritten(media, monkeypatch, overwrite):
+def test_external_subtitle_change_during_asr_is_rejected_at_publication(media, monkeypatch, overwrite):
     tmp, video = media
     config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=overwrite)
     target = out / 'chosen.srt'

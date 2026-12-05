@@ -21,12 +21,12 @@ FetchContent_Declare(nlohmann_json
 FetchContent_MakeAvailable(nlohmann_json)
 
 add_executable(offline-subtitles-native WIN32
-  main.cpp process_controller.cpp settings.cpp task_storage.cpp)
+  main.cpp process_controller.cpp settings.cpp task_storage.cpp file_hash.cpp)
 target_include_directories(offline-subtitles-native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(offline-subtitles-native PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_link_libraries(offline-subtitles-native PRIVATE
-  nlohmann_json::nlohmann_json comctl32 comdlg32 shell32 ole32 uuid gdi32 advapi32)
+  nlohmann_json::nlohmann_json comctl32 comdlg32 shell32 ole32 uuid gdi32 advapi32 bcrypt)
 if(MSVC)
   target_compile_options(offline-subtitles-native PRIVATE /W4 /permissive- /utf-8 /EHsc)
   target_link_options(offline-subtitles-native PRIVATE /MANIFEST:EMBED
@@ -62,6 +62,16 @@ if(NATIVE_BUILD_TESTS)
     target_compile_options(native-backend-protocol PRIVATE /W4 /permissive- /utf-8 /EHsc)
   endif()
   add_test(NAME native-backend-capabilities COMMAND native-backend-protocol)
+  add_executable(native-file-hash tests/file_hash.cpp file_hash.cpp)
+  target_compile_definitions(native-file-hash PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(native-file-hash PRIVATE bcrypt)
+  if(MSVC)
+    target_compile_options(native-file-hash PRIVATE /W4 /permissive- /utf-8 /EHsc)
+  elseif(MINGW)
+    target_link_options(native-file-hash PRIVATE -static)
+  endif()
+  add_test(NAME native-overwrite-fingerprint COMMAND native-file-hash)
   add_executable(native-progress-estimate tests/progress_estimate.cpp)
   if(MSVC)
     target_compile_options(native-progress-estimate PRIVATE /W4 /permissive- /utf-8 /EHsc)

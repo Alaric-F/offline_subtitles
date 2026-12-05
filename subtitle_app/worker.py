@@ -229,6 +229,19 @@ def run_job(config: dict) -> None:
     if not overwrite and (output.exists() or output.is_symlink()):
         raise FileExistsError(f"字幕已存在，请确认覆盖或更改文件名：{output}")
     original_output = output_snapshot(output)
+    if "overwrite_expected_sha256" in config:
+        # Native UI captures this before the confirmation dialog. Preserve that
+        # authorization across a delayed launch/UAC prompt instead of adopting
+        # whichever contents happen to exist when this worker finally starts.
+        expected = config["overwrite_expected_sha256"]
+        if not overwrite:
+            if expected is not None:
+                raise ValueError("未确认覆盖时 overwrite_expected_sha256 必须为 null。")
+        elif (not isinstance(expected, str) or len(expected) != 64
+              or any(c not in "0123456789abcdefABCDEF" for c in expected)):
+            raise ValueError("overwrite_expected_sha256 必须是确认覆盖时记录的 SHA-256。")
+        elif original_output is None or original_output[-1] != expected.lower():
+            raise FileExistsError(f"确认覆盖后的字幕已删除或内容发生变化，请重新确认：{output}")
     language = config["language"]
     if language not in {"en", "zh"}:
         raise ValueError("不支持的语言或任务")
@@ -270,6 +283,8 @@ def run_job(config: dict) -> None:
             raise FileExistsError(f"字幕输出目标在任务期间发生变化，未覆盖：{output}")
         check_cancel()
         if overwrite and original_output is not None:
+            # This is atomic publication, not a filesystem compare-and-swap:
+            # a concurrent writer in the final check/replace gap is not locked.
             os.replace(pending, output)
         else:
             publish_new_file(pending, output)
@@ -321,7 +336,8 @@ def cli(args: list[str]) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     if args and args[0] == "--capabilities":
         emit("capabilities", protocol_version=1, recognizers=["whisper"], model_formats=["pt"],
-             supports_model_path=True, supports_output_options=True, device_requests=["auto", "cpu", "cuda"])
+             supports_model_path=True, supports_output_options=True, supports_overwrite_confirmation=True,
+             device_requests=["auto", "cpu", "cuda"])
         return 0
     if sys.platform != "win32":
         try:

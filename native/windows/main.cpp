@@ -3,6 +3,7 @@
 #include "backend_protocol.h"
 #include "progress_estimate.h"
 #include "task_storage.h"
+#include "file_hash.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -817,8 +818,15 @@ private:
         if (!fs::is_directory(output_directory)) throw std::runtime_error("输出目录不存在，请先选择已有文件夹。");
         fs::path target = output_directory / output_name;
         bool overwrite = fs::exists(target);
+        std::string overwrite_expected_sha256;
         if (overwrite) {
+            if (!capabilities.overwrite_confirmation) {
+                MessageBoxW(window, L"所选语音组件不支持覆盖确认校验。请更新组件，或改用尚不存在的字幕文件名。",
+                    L"请更新语音组件", MB_OK | MB_ICONWARNING);
+                return;
+            }
             if (!fs::is_regular_file(target)) throw std::runtime_error("字幕目标不是普通文件，请更换文件名。");
+            overwrite_expected_sha256 = file_sha256(target);
             std::wstring message = L"以下字幕已存在，是否覆盖？\n\n" + target.wstring() + L"\n\n选择“否”后可修改字幕文件名。";
             if (MessageBoxW(window, message.c_str(), L"确认覆盖字幕", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
                 SetFocus(filename);
@@ -832,6 +840,7 @@ private:
             {"model", model_name},
             {"device", value.device}, {"keep_wav", value.keep_wav},
             {"output_name", utf8(output_name)}, {"overwrite", overwrite}};
+        if (overwrite) config["overwrite_expected_sha256"] = overwrite_expected_sha256;
         add_model_selection(config, capabilities, model_name, utf8(model_path.wstring()));
         launch_prepared_job(PreparedJob{std::move(config), target, model_path, value.backend}, true);
     }
@@ -881,7 +890,8 @@ private:
         try {
             result_directory = job.target.parent_path();
             add_output_selection(job.config, capabilities, job.config.at("output_name").get<std::string>(),
-                utf8(storage->work_dir().wstring()), utf8(storage->log_dir().wstring()), job.config.at("overwrite").get<bool>());
+                utf8(storage->work_dir().wstring()), utf8(storage->log_dir().wstring()), job.config.at("overwrite").get<bool>(),
+                job.config.value("overwrite_expected_sha256", ""));
             fs::path config_path = storage->config_path();
             {
                 std::ofstream stream(config_path, std::ios::binary | std::ios::trunc);

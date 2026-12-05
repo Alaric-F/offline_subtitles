@@ -12,6 +12,7 @@ struct WorkerCapabilities {
     bool whisper_pt = false;
     bool custom_whisper_pt = false;
     bool output_options = false;
+    bool overwrite_confirmation = false;
     std::vector<std::string> devices;
 
     static WorkerCapabilities parse(const nlohmann::json& data) {
@@ -31,6 +32,9 @@ struct WorkerCapabilities {
             data["supports_model_path"].get<bool>();
         result.output_options = data.contains("supports_output_options") && data["supports_output_options"].is_boolean() &&
             data["supports_output_options"].get<bool>();
+        result.overwrite_confirmation = result.output_options &&
+            data.contains("supports_overwrite_confirmation") && data["supports_overwrite_confirmation"].is_boolean() &&
+            data["supports_overwrite_confirmation"].get<bool>();
         for (const char* device : {"auto", "cpu", "cuda"})
             if (contains("device_requests", device)) result.devices.emplace_back(device);
         return result;
@@ -69,13 +73,21 @@ inline std::wstring subtitle_filename(std::wstring value) {
 }
 
 inline void add_output_selection(nlohmann::json& config, const WorkerCapabilities& capabilities,
-    const std::string& filename, const std::string& work_dir, const std::string& log_dir, bool overwrite) {
+    const std::string& filename, const std::string& work_dir, const std::string& log_dir, bool overwrite,
+    const std::string& overwrite_expected_sha256) {
     if (!capabilities.output_options)
         throw std::invalid_argument("请更新语音组件，以支持自定义字幕文件名和独立日志目录。");
+    if (overwrite && !capabilities.overwrite_confirmation)
+        throw std::invalid_argument("所选语音组件不支持覆盖确认校验，请更新组件或更换字幕文件名。");
+    if (overwrite ? overwrite_expected_sha256.size() != 64 ||
+        overwrite_expected_sha256.find_first_not_of("0123456789abcdef") != std::string::npos :
+        !overwrite_expected_sha256.empty())
+        throw std::invalid_argument("覆盖确认缺少有效的字幕指纹，请重新确认。");
     config["output_name"] = filename;
     config["work_dir"] = work_dir;
     config["log_dir"] = log_dir;
     config["overwrite"] = overwrite;
+    config["overwrite_expected_sha256"] = overwrite ? nlohmann::json(overwrite_expected_sha256) : nlohmann::json(nullptr);
 }
 
 inline bool legacy_whisper_name(const std::string& name) {

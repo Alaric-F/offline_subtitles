@@ -31,6 +31,7 @@ runpy.run_path('main.py', run_name='__main__')
     assert json.loads(result.stdout) == {
         'type': 'capabilities', 'protocol_version': 1, 'recognizers': ['whisper'],
         'model_formats': ['pt'], 'supports_model_path': True, 'supports_output_options': True,
+        'supports_overwrite_confirmation': True,
         'device_requests': ['auto', 'cpu', 'cuda'],
     }
 

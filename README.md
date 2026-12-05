@@ -8,11 +8,19 @@ Windows 干净设备、断网和 NVIDIA GPU 的实际验收仍待完成。Linux 
 
 ## 下载便携包
 
-GPU 紧凑包约 **2.25 GB**，相比此前约 3.62 GB 的 ZIP 包减少约 **38%**。在构建页面的 Artifacts 区域下载 `OfflineSubtitles-windows-x64`，其中包含便携 `.7z` 和 SHA-256 校验文件。GitHub 下载构建产物需要登录，产物按当前配置保留 7 天。[打开已验证的下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47507888418)
+GPU 紧凑包合计约 **2.25 GB**，相比此前约 3.62 GB 的 ZIP 包减少约 **38%**。Release 提供免登录的分卷下载入口，包含完整 CUDA 运行库、FFmpeg 和多语言 `base` 模型。[打开 Release 下载页面](https://github.com/Alaric-F/offline_subtitles/releases/tag/v0.1.0)
 
-先解压下载的外层 ZIP，再使用支持 7z 的工具解压其中的 `OfflineSubtitles-windows-x64.7z`。Windows 10 可使用 7-Zip。保留完整的 `OfflineSubtitles` 目录，双击 `OfflineSubtitles.exe` 启动。包内包含多语言 `base` 模型、FFmpeg 和 CUDA 运行库。[7-Zip 官方网站](https://www.7-zip.org/)
+下载全部 3 个分段，可同时下载。
 
-需要使用 Windows 内置 ZIP 解压的用户，也可下载前一版约 3.62 GB 的 ZIP 包。[打开 ZIP 下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)
+- [第 1 段，约 1.07 GB](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64.7z.001)
+- [第 2 段，约 1.07 GB](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64.7z.002)
+- [第 3 段，约 101 MB](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64.7z.003)
+
+将全部分段放在同一文件夹，保留文件名和 `.001`、`.002`、`.003` 扩展名，用 7-Zip 打开第 1 段解压。保留完整的 `OfflineSubtitles` 目录，双击 `OfflineSubtitles.exe` 启动。[7-Zip 官方网站](https://www.7-zip.org/)
+
+Release 链接支持兼容下载器断点续传和多线程下载，实际速度取决于线路。分卷由已验证的 7z 包直接分割而成，重新拼接的 SHA-256 已核对一致。每段文件的 SHA-256 可用于下载后校验。[下载校验清单](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/SHA256SUMS)
+
+需要使用 Windows 内置 ZIP 解压的用户，也可下载前一版约 3.62 GB 的 ZIP 包。该 Actions 下载需要登录，产物默认保留 7 天。[打开 ZIP 下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)
 
 ## 界面预览
 

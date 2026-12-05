@@ -131,19 +131,40 @@ class Window(QMainWindow):
         self.controls = [self.choose, self.tracks, self.language, self.model, self.device,
                          self.markers, self.output_button, self.keep_wav]
         self.setStyleSheet("""
-            QMainWindow, QWidget { background: #111b29; color: #e5edf7; font-size: 14px; }
-            QLabel#title { font-size: 28px; font-weight: 700; }
-            QLabel#subtitle, QLabel#note { color: #93a8be; font-size: 12px; }
-            QFrame#drop { background: #18283b; border: 1px dashed #45617b; border-radius: 10px; padding: 12px; }
+            QMainWindow, QWidget { background: #f7f9fc; color: #243247; font-size: 14px; }
+            QLabel { background: transparent; }
+            QLabel#title { color: #172b46; font-size: 28px; font-weight: 700; }
+            QLabel#subtitle, QLabel#note { color: #607089; font-size: 12px; }
+            QFrame#drop { background: #edf4ff; border: 1px dashed #afc7e8; border-radius: 10px; padding: 12px; }
             QFrame#drop QLabel { background: transparent; }
-            QPushButton { background: #263b51; border: 1px solid #37536c; border-radius: 6px; padding: 9px 15px; }
-            QPushButton:hover { background: #34536e; }
-            QPushButton#primary { background: #58d5bc; color: #10242b; font-weight: 700; border: none; }
-            QPushButton:disabled { background: #1c2a39; color: #718295; border-color: #26384b; }
-            QLineEdit, QComboBox, QPlainTextEdit { background: #0d1622; border: 1px solid #31475f; border-radius: 5px; padding: 7px; }
-            QComboBox QAbstractItemView { background: #18283b; selection-background-color: #34536e; }
-            QProgressBar { border: none; background: #253649; border-radius: 4px; text-align: center; height: 18px; }
-            QProgressBar::chunk { background: #359b89; border-radius: 4px; }
+            QPushButton { background: #ffffff; color: #314963; border: 1px solid #cbd5e1; border-radius: 6px; padding: 9px 15px; }
+            QPushButton:hover { background: #edf4ff; border-color: #91b5e7; }
+            QPushButton:pressed { background: #dfeafb; border-color: #6494d4; }
+            QPushButton:focus { border-color: #2563eb; }
+            QPushButton:disabled { background: #eef2f6; color: #94a0b1; border-color: #dce3ec; }
+            QPushButton#primary { background: #2563eb; color: #ffffff; font-weight: 700; border: 1px solid #2563eb; }
+            QPushButton#primary:hover { background: #1d4ed8; border-color: #1d4ed8; }
+            QPushButton#primary:pressed { background: #1e40af; border-color: #1e40af; }
+            QPushButton#primary:focus { border: 1px solid #173d8d; }
+            QPushButton#primary:disabled { background: #dce8fa; color: #7895bd; border-color: #ccdcf3; }
+            QLineEdit, QComboBox, QPlainTextEdit { background: #ffffff; color: #243247; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px; selection-background-color: #2563eb; selection-color: #ffffff; }
+            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #2563eb; }
+            QLineEdit:read-only { background: #f0f4f9; color: #64748b; }
+            QLineEdit:disabled, QComboBox:disabled { background: #eef2f6; color: #8996a8; border-color: #dce3ec; }
+            QComboBox { padding-right: 30px; }
+            QComboBox::drop-down { width: 26px; border: none; border-left: 1px solid #e2e8f0; }
+            QComboBox::down-arrow { image: url(:/qt-project.org/styles/commonstyle/images/titlebar-unshade-16.png); width: 12px; height: 12px; }
+            QComboBox QAbstractItemView { background: #ffffff; color: #243247; border: 1px solid #b7c9e1; selection-background-color: #e7efff; selection-color: #174ea6; outline: none; }
+            QPlainTextEdit { placeholder-text-color: #8c99aa; }
+            QCheckBox { spacing: 8px; background: transparent; }
+            QCheckBox::indicator { width: 17px; height: 17px; border: 1px solid #aebed2; border-radius: 3px; background: #ffffff; }
+            QCheckBox::indicator:hover { border-color: #2563eb; }
+            QCheckBox::indicator:checked { image: url(:/qt-project.org/styles/commonstyle/images/standardbutton-apply-16.png); background: #edf4ff; border-color: #2563eb; }
+            QCheckBox::indicator:disabled { background: #eef2f6; border-color: #d2dce8; }
+            QCheckBox:disabled { color: #8996a8; }
+            QProgressBar { border: 1px solid #dce5f1; background: #e8eef7; color: #173653; border-radius: 4px; text-align: center; height: 18px; }
+            QProgressBar::chunk { background: #92bcf5; border-radius: 3px; }
+            QToolTip { background: #ffffff; color: #243247; border: 1px solid #cbd5e1; padding: 5px; }
         """)
 
     def append_log(self, text: str):
@@ -382,6 +403,8 @@ class Window(QMainWindow):
 def run() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("离线字幕工坊")
+    app.setStyle("Fusion")
+    app.setPalette(app.style().standardPalette())
     app.setFont(QFont("Microsoft YaHei UI", 10))
     window = Window()
     window.show()

@@ -197,10 +197,10 @@ def recognize(wav: Path, model_name: str, language: str, requested_device: str) 
             audio = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
         emit("progress", stage=f"语音转录 · {device}", percent=15)
         with torch.inference_mode():
-            # Avoid feeding a mistaken phrase back into every later audio window.
+            # Keep official decoding defaults, including retries for repetitive
+            # or low-confidence output; a scalar temperature disables those retries.
             result = model.transcribe(audio, language=language, task="transcribe",
-                                      fp16=device == "cuda", verbose=False, temperature=0,
-                                      condition_on_previous_text=False)
+                                      fp16=device == "cuda", verbose=False)
     except torch.cuda.OutOfMemoryError as exc:
         raise RuntimeError("显存不足。4 GB 显卡请改用 base，或选择 CPU；关闭其他占用显存的程序后重试。") from exc
     finally:

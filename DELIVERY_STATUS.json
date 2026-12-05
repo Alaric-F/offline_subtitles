@@ -1,0 +1,8 @@
+{
+  "delivery": "SOURCE_AND_BUILD_SCRIPTS_ONLY",
+  "features": "Chinese/English original-language transcription only",
+  "linux_source_tests": 12,
+  "windows_executable_built": false,
+  "windows_verified": false,
+  "gpu_verified": false
+}

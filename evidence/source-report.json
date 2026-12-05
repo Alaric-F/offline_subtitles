@@ -1,0 +1,46 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "execution": "SOURCE_ONLY",
+  "model": "official Whisper base",
+  "device": "cpu",
+  "elapsed_seconds": 4.52,
+  "network_guard": "socket.connect blocked in Python inference process",
+  "input_sha256": "e7ac5c29dc6e90bc3ca8bc5e94a43317d786c554891e51e93fabe579c6b91e14",
+  "input_preserved": true,
+  "keep_wav": false,
+  "output": "/workspace/offline-subtitles/artifacts/source-en-jn4purif/subtitles.en.srt",
+  "events": [
+    {
+      "type": "progress",
+      "stage": "检查音轨",
+      "percent": 0
+    },
+    {
+      "type": "progress",
+      "stage": "提取音轨",
+      "percent": 14
+    },
+    {
+      "type": "progress",
+      "stage": "加载 Whisper base · cpu",
+      "percent": 15
+    },
+    {
+      "type": "progress",
+      "stage": "语音转录",
+      "percent": 95
+    },
+    {
+      "type": "progress",
+      "stage": "整理并保存字幕",
+      "percent": 98
+    },
+    {
+      "type": "done",
+      "output": "/workspace/offline-subtitles/artifacts/source-en-jn4purif/subtitles.en.srt",
+      "segments": 2,
+      "warnings": []
+    }
+  ],
+  "windows_packaging": "NOT_RUN"
+}

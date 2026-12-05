@@ -1,0 +1,11 @@
+.venv*/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+assets/bin/*
+assets/models/*
+assets/manifest.json
+artifacts/
+!assets/**/.gitkeep

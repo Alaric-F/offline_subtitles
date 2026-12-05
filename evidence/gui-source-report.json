@@ -1,0 +1,10 @@
+{
+  "platform": "Linux",
+  "execution": "SOURCE_ONLY",
+  "probe": true,
+  "real_whisper_cpu": true,
+  "keep_wav": true,
+  "output": "/workspace/offline-subtitles/artifacts/subtitles-20261205-154751-snfv83p8/subtitles.en.srt",
+  "progress": 100,
+  "status": "已完成 · 2 条字幕"
+}

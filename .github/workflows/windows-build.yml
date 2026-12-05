@@ -1,0 +1,85 @@
+name: Windows portable build and verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'subtitle_app/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'main.py'
+      - 'portable.spec'
+      - 'requirements*.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/windows-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-portable-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PIP_NO_CACHE_DIR: '1'
+      PYTHONUTF8: '1'
+      FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+      FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Fetch and verify pinned FFmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile ffmpeg.zip
+          if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'SHA-256 mismatch' }
+          Expand-Archive ffmpeg.zip ffmpeg-dist
+          Remove-Item ffmpeg.zip
+          $Binary = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $License = Get-ChildItem ffmpeg-dist -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING)' } | Select-Object -First 1
+          if (-not $Binary -or -not $License) { throw 'Missing FFmpeg binary or license' }
+          "FFMPEG_DIR=$($Binary.Directory.FullName)" | Out-File $env:GITHUB_ENV -Append
+          "FFMPEG_LICENSE=$($License.FullName)" | Out-File $env:GITHUB_ENV -Append
+      - name: Build CUDA-capable bundle; verify frozen EXEs on CPU
+        shell: pwsh
+        run: |
+          ./scripts/build_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE
+      - name: Verify frozen worker with a real multi-track video
+        shell: pwsh
+        run: |
+          python scripts/prepare_test_video.py --ffmpeg dist/OfflineSubtitles/assets/bin/ffmpeg.exe --output artifacts/windows-sample.mkv
+          if ($LASTEXITCODE -ne 0) { throw 'Sample preparation failed' }
+          python scripts/verify_windows.py --bundle dist/OfflineSubtitles --sample-video artifacts/windows-sample.mkv --track 2 --language en --device cpu
+          if ($LASTEXITCODE -ne 0) { throw 'Real video verification failed' }
+      - name: Package with ZIP64 and SHA-256
+        shell: pwsh
+        run: |
+          Remove-Item .venv-win -Recurse -Force
+          python scripts/package_release.py dist/OfflineSubtitles
+          if ($LASTEXITCODE -ne 0) { throw 'ZIP64 packaging failed' }
+      - name: Preserve build logs and verification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-evidence
+          path: |
+            dist/OfflineSubtitles/verification
+            dist/OfflineSubtitles/build-environment.txt
+            build/portable/warn-portable.txt
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload verified portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineSubtitles-windows-x64
+          path: |
+            dist/OfflineSubtitles-windows-x64.zip
+            dist/OfflineSubtitles-windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

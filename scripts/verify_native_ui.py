@@ -1,7 +1,11 @@
-"""Drive the packaged Win32 app through media selection, Run and Cancel.
+"""UX acceptance for the real packaged Win32 app and frozen CPU worker.
 
 Uses public window messages and actual controls, with the real frozen worker.
-Private-media callers must keep this script's output directory private.
+repeat=2 covers default output, No, custom output/filename, Yes and repetition.
+repeat=1 runs long private audio once, then tests No and real cancellation.
+SUBTITLE_APP_DATA isolates settings/logs/cache; no normal user settings change.
+Private-media callers must keep reports, logs and subtitles private. The script
+removes only its own media copy after verification, never the original input.
 """
 from __future__ import annotations
 
@@ -12,14 +16,41 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
+
+OUTPUT_EDIT = 110
+OUTPUT_FILENAME = 117
+IDYES, IDNO = 6, 7
+WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH = 0x0C, 0x0D, 0x0E
+
+
+class GUIThreadInfo(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD), ('flags', wintypes.DWORD),
+                ('hwndActive', wintypes.HWND), ('hwndFocus', wintypes.HWND),
+                ('hwndCapture', wintypes.HWND), ('hwndMenuOwner', wintypes.HWND),
+                ('hwndMoveSize', wintypes.HWND), ('hwndCaret', wintypes.HWND),
+                ('rcCaret', wintypes.RECT)]
 
 
 def digest(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def fingerprint(path):
+    content = digest(path)
+    info = Path(path).stat()
+    return {'sha256': content, 'size': info.st_size, 'modified_ns': info.st_mtime_ns, 'file_id': info.st_ino}
+
+
+def safe_fingerprint(path):
+    try:
+        return fingerprint(path)
+    except OSError:
+        return None
 
 
 class WindowsUI:
@@ -30,6 +61,7 @@ class WindowsUI:
         self.user.EnumWindows.argtypes = [self.callback, wintypes.LPARAM]
         self.user.EnumChildWindows.argtypes = [wintypes.HWND, self.callback, wintypes.LPARAM]
         self.user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self.user.GetWindowThreadProcessId.restype = wintypes.DWORD
         self.user.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         self.user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         self.user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -37,6 +69,12 @@ class WindowsUI:
         self.user.IsWindowVisible.argtypes = [wintypes.HWND]
         self.user.IsWindowVisible.restype = wintypes.BOOL
         self.user.GetDlgCtrlID.argtypes = [wintypes.HWND]
+        self.user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user.GetDlgItem.restype = wintypes.HWND
+        self.user.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user.GetWindowLongPtrW.restype = wintypes.LPARAM
+        self.user.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUIThreadInfo)]
+        self.user.GetGUIThreadInfo.restype = wintypes.BOOL
         self.user.GetParent.argtypes = [wintypes.HWND]
         self.user.GetParent.restype = wintypes.HWND
         self.user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
@@ -91,6 +129,43 @@ class WindowsUI:
                 return child
         return None
 
+    def dialog(self, pid, title=None):
+        for window in self.windows():
+            owner = wintypes.DWORD()
+            self.user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+            name = ctypes.create_unicode_buffer(128)
+            self.user.GetClassNameW(window, name, 128)
+            if owner.value == pid and name.value == '#32770' and self.user.IsWindowVisible(window):
+                if title is None or self.text(window) == title:
+                    return window
+        return None
+
+    def set_edit(self, control, value):
+        if not control or not self.user.IsWindowEnabled(control):
+            raise RuntimeError('Required native edit control is disabled')
+        buffer = ctypes.create_unicode_buffer(str(value))
+        if not self.send(control, WM_SETTEXT, 0, ctypes.addressof(buffer)):
+            raise RuntimeError('Native edit rejected text')
+        if self.edit_text(control) != str(value):
+            raise RuntimeError('Native edit text did not match the requested value')
+
+    def edit_text(self, control):
+        # GetWindowTextW cannot retrieve another process's Edit buffer.
+        size = self.send(control, WM_GETTEXTLENGTH) + 1
+        if size > 32768:
+            raise RuntimeError('Unexpectedly large native edit value')
+        buffer = ctypes.create_unicode_buffer(size)
+        self.send(control, WM_GETTEXT, size, ctypes.addressof(buffer))
+        return buffer.value
+
+    def focus(self, window):
+        thread = self.user.GetWindowThreadProcessId(window, None)
+        info = GUIThreadInfo()
+        info.cbSize = ctypes.sizeof(info)
+        if not self.user.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return info.hwndFocus
+
     def send(self, window, message, wparam=0, lparam=0):
         result = ctypes.c_size_t()
         if not self.user.SendMessageTimeoutW(window, message, wparam, lparam, 2, 5000, ctypes.byref(result)):
@@ -101,6 +176,14 @@ class WindowsUI:
         if not control or not self.user.IsWindowEnabled(control):
             raise RuntimeError('Required native button is disabled')
         self.send(control, 0xF5)  # BM_CLICK, routes through the real command handler.
+
+    def post_click(self, control):
+        if not control or not self.user.IsWindowEnabled(control):
+            raise RuntimeError('Required native button is disabled')
+        # Generate can open a modal confirmation. A synchronous BM_CLICK would
+        # block the driver until that confirmation closes, preventing interaction.
+        if not self.user.PostMessageW(control, 0xF5, 0, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def static_texts(self, window):
         result = []
@@ -146,7 +229,10 @@ class WindowsUI:
     def select_track(self, window, track):
         combo = self.control(window, control_id=105)
         for index in range(self.send(combo, 0x146)):  # CB_GETCOUNT
-            value = ctypes.create_unicode_buffer(4096)
+            size = self.send(combo, 0x149, index) + 1  # CB_GETLBTEXTLEN
+            if size > 32768:
+                raise RuntimeError('Invalid native track label length')
+            value = ctypes.create_unicode_buffer(size)
             self.send(combo, 0x148, index, ctypes.addressof(value))  # CB_GETLBTEXT
             if value.value.startswith(f'#{track} ·'):
                 self.send(combo, 0x14E, index)  # CB_SETCURSEL
@@ -169,40 +255,183 @@ def wait_for(predicate, process, timeout, description):
 
 def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, timeout=1800):
     import psutil
-    layout, model, sample, output = [Path(p).resolve() for p in (layout, model, sample, output)]
+    if repeat < 1:
+        raise ValueError('At least one completed recognition run is required')
+    layout, model, sample = [Path(p).resolve(strict=True) for p in (layout, model, sample)]
+    output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
-    result_dir = output / 'subtitles'
-    result_dir.mkdir()
-    settings = Path(os.environ['LOCALAPPDATA']) / 'OfflineSubtitles/settings.json'
-    previous = settings.read_bytes() if settings.exists() else None
-    settings.parent.mkdir(parents=True, exist_ok=True)
+    media_dir = output / 'video-directory'
+    custom_dir = output / 'custom-output'
+    data = output / 'isolated-app-data'
+    for directory in (media_dir, custom_dir, data):
+        directory.mkdir()
+    media = media_dir / sample.name
+    shutil.copy2(sample, media)
+    settings = data / 'settings.json'
     settings.write_text(json.dumps({'schema': 1, 'backend': str(layout / 'backends/whisper/subtitle-worker.exe'),
-        'model': str(model), 'output': str(result_dir), 'device': 'cpu', 'language': 'en', 'keep_wav': False}), encoding='utf-8')
-    original = digest(sample)
-    report = {'mode': 'real_native_gui_and_frozen_cpu_worker', 'runs': [], 'passed': False,
-              'gpu': 'NOT_RUN', 'interaction': 'Win32 media drop, track selection, Run/Cancel buttons'}
+        'model': str(model), 'output': '', 'device': 'cpu', 'language': 'en', 'keep_wav': False}), encoding='utf-8')
+    original, original_model, original_copy = fingerprint(sample), fingerprint(model), fingerprint(media)
+    assert original_copy['sha256'] == original['sha256']
+    env = os.environ.copy()
+    env['SUBTITLE_APP_DATA'] = str(data)
+    report = {'mode': 'real_native_ux_gui_and_frozen_cpu_worker', 'runs': [], 'checks': {}, 'passed': False,
+              'gpu': 'NOT_RUN', 'interaction': 'Real media drop, Edit controls, Run/Cancel and overwrite dialog buttons',
+              'requested_completed_runs': repeat, 'cancel_requested': cancel,
+              'custom_output_cases': 'RUN' if repeat >= 2 else 'NOT_RUN_SINGLE_LONG_AUDIO',
+              'settings_logs_cache_isolated_by': 'SUBTITLE_APP_DATA',
+              'private_output_notice': 'Logs and subtitles may contain private media content; do not publish private runs.'}
     process = None
+
+    def configs():
+        return set((data / 'logs').glob('*/job.json'))
+
+    def terminal(ui, window, cancelled):
+        labels = ui.static_texts(window)
+        state = next((value for value in labels if value.startswith(('任务已取消', '任务已强制结束'))), None) if cancelled else \
+            next((value for value in labels if value == '字幕生成完成'), None)
+        if not state:
+            raise AssertionError(f'Native UI did not confirm the expected terminal state: {labels}')
+        elapsed = next((value for value in labels if value.startswith('已用 ')), None)
+        if elapsed is None:
+            raise AssertionError('Native UI did not expose its elapsed-time line')
+        return state, elapsed
+
     try:
         ui = WindowsUI()
+        startup_started = time.monotonic()
         process = subprocess.Popen([str(layout / 'offline-subtitles-native.exe')], cwd=layout,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         app = psutil.Process(process.pid)
         window = wait_for(lambda: ui.main_window(process.pid), process, 30, 'starting the native window')
+        report['window_visible_seconds'] = round(time.monotonic() - startup_started, 3)
+        def ready_model_control():
+            control = ui.control(window, control_id=103)
+            return control if control and ui.user.IsWindowEnabled(control) else None
+        wait_for(ready_model_control, process, 30, 'completing component capability discovery')
+        report['component_ready_seconds'] = round(time.monotonic() - startup_started, 3)
+        report['startup_poll_interval_seconds'] = .1
+        report['component_ready_definition'] = 'Whisper model edit enabled after capability discovery; excludes PyTorch/model weight loading'
         generate = wait_for(lambda: ui.control(window, caption='生成字幕'), process, 30, 'creating the Run button')
         stop = wait_for(lambda: ui.control(window, caption='取消任务'), process, 30, 'creating the Cancel button')
-        ui.drop_media(window, sample)
+        output_edit = wait_for(lambda: ui.control(window, control_id=OUTPUT_EDIT), process, 30, 'creating the output directory edit')
+        name_edit = wait_for(lambda: ui.control(window, control_id=OUTPUT_FILENAME), process, 30, 'creating the subtitle filename edit')
+        assert ui.control(window, control_id=109) is None, 'Removed marker edit is still present'
+        assert not any('清理标记' in value for value in ui.static_texts(window)), 'Marker label is still visible'
+        ui.drop_media(window, media)
         wait_for(lambda: ui.user.IsWindowEnabled(generate), process, 30, 'probing media')
+        wait_for(lambda: not app.children(recursive=True), process, 10, 'finishing media probing')
         ui.select_track(window, track)
-        for index in range(repeat + int(cancel)):
-            is_cancel = index == repeat
-            before = set(result_dir.iterdir())
+        default_target = media.with_suffix('.srt')
+        assert ui.edit_text(name_edit) == default_target.name, 'Default subtitle filename does not follow media stem'
+        assert ui.edit_text(output_edit) == '', 'Default output was not the media directory'
+        report['checks']['default_filename_and_hidden_cleanup'] = True
+
+        def overwrite_dialog(target):
+            dialog = wait_for(lambda: ui.dialog(process.pid, '确认覆盖字幕'), process, 10, 'opening overwrite confirmation')
+            prompt = '\n'.join(ui.static_texts(dialog))
+            assert str(target) in prompt, f'Overwrite confirmation omitted the complete target path: {prompt}'
+            yes = ui.user.GetDlgItem(dialog, IDYES)
+            no = ui.user.GetDlgItem(dialog, IDNO)
+            assert yes and no, 'Overwrite confirmation did not expose Yes and No buttons'
+            def defaults_to_no():
+                default = ui.send(dialog, 0x400)  # DM_GETDEFID, scalar result only.
+                default_id = default & 0xFFFF if default >> 16 == 0x534B else None  # DC_HASDEFID
+                return default_id == IDNO or ui.user.GetWindowLongPtrW(no, -16) & 0xF == 1
+            wait_for(defaults_to_no, process, 3, 'checking overwrite default No')
+            return dialog, yes, no
+
+        def decline_overwrite(target):
+            before_state = fingerprint(target)
+            before_jobs = configs()
+            ui.post_click(generate)
+            _, _, no = overwrite_dialog(target)
+            assert not app.children(recursive=True), 'Recognition started before overwrite confirmation'
+            assert configs() == before_jobs, 'A task was created before overwrite confirmation'
+            ui.click(no)
+            wait_for(lambda: not ui.dialog(process.pid), process, 10, 'closing declined overwrite confirmation')
+            wait_for(lambda: ui.focus(window) == name_edit, process, 5, 'returning focus to the filename edit')
+            assert fingerprint(target) == before_state, 'Declining overwrite changed the existing subtitle'
+            assert configs() == before_jobs and not app.children(recursive=True), 'Declining overwrite started a task'
+            assert '已保留现有字幕，请修改文件名后重试' in ui.static_texts(window)
+            report['checks']['overwrite_no_default_and_preservation'] = True
+
+        protected_subtitles = {}
+
+        def assert_preserved():
+            assert fingerprint(sample) == original and fingerprint(media) == original_copy, 'Input changed during native GUI processing'
+            assert fingerprint(model) == original_model, 'User model changed during native GUI processing'
+            for subtitle, before_state in protected_subtitles.items():
+                assert fingerprint(subtitle) == before_state, f'An unrelated or protected subtitle changed: {subtitle}'
+
+        def new_config(before_jobs):
+            dialog = ui.dialog(process.pid)
+            if dialog:
+                raise RuntimeError(f'Unexpected native dialog: {ui.text(dialog)} {ui.static_texts(dialog)}')
+            candidates = configs() - before_jobs
+            assert len(candidates) <= 1, 'One button click created multiple tasks'
+            for path in candidates:
+                try:
+                    return path, json.loads(path.read_text(encoding='utf-8'))
+                except (OSError, json.JSONDecodeError):
+                    pass  # The file may be visible before its final write completes.
+            return None
+
+        def reject_changed_confirmation_target():
+            target = custom_dir / '确认期间被修改.srt'
+            target.write_text('1\n00:00:00,000 --> 00:00:01,000\nORIGINAL CONFIRMATION CONTENT\n', encoding='utf-8-sig')
+            expected = fingerprint(target)
+            ui.set_edit(output_edit, custom_dir)
+            ui.set_edit(name_edit, target.name)
+            before_jobs = configs()
+            ui.post_click(generate)
+            _, yes, _ = overwrite_dialog(target)
+            # Simulate an external edit while the actual confirmation is visible.
+            # No task config/debug hook is supplied by this driver.
+            target.write_text('1\n00:00:00,000 --> 00:00:01,000\nEXTERNAL EDIT WHILE CONFIRMATION OPEN\n', encoding='utf-8-sig')
+            changed = fingerprint(target)
+            assert changed['sha256'] != expected['sha256']
+            ui.click(yes)
+            wait_for(lambda: not ui.dialog(process.pid), process, 10, 'confirming a changed target')
+            config_path, config = wait_for(lambda: new_config(before_jobs), process, 15, 'recording changed-target rejection')
+            assert config['overwrite'] is True and config['overwrite_expected_sha256'] == expected['sha256']
+            assert config['output_name'] == target.name and Path(config['output_dir']).resolve() == custom_dir
+            wait_for(lambda: ui.user.IsWindowEnabled(generate) and not app.children(recursive=True),
+                     process, 30, 'rejecting a target changed during confirmation')
+            assert '处理失败，详情见日志' in ui.static_texts(window), 'Changed target was not rejected by the UI'
+            logs = Path(config['log_dir'])
+            text = (logs / 'run.log').read_text(encoding='utf-8')
+            assert '确认覆盖后的字幕已删除或内容发生变化' in text, 'Failure was unrelated to the confirmed target change'
+            assert not (Path(config['work_dir']) / 'audio.wav').exists(), 'Changed target reached audio extraction'
+            assert json.loads((logs / '.task.json').read_text(encoding='utf-8'))['status'] == 'failed'
+            assert fingerprint(target) == changed, 'Rejected overwrite lost the externally changed subtitle'
+            protected_subtitles[target] = changed
+            report['checks']['changed_confirmation_target_rejected'] = True
+            assert_preserved()
+
+        def run(target, *, overwrite=False, cancelled=False):
+            before_jobs = configs()
+            before_target = fingerprint(target) if target.exists() else None
             started = time.monotonic()
-            ui.click(generate)
-            job = wait_for(lambda: next((p for p in result_dir.iterdir() if p.is_dir() and p not in before), None),
-                process, 15, 'creating the GUI task')
-            log = job / 'run.log'
+            ui.post_click(generate)
+            if overwrite:
+                _, yes, _ = overwrite_dialog(target)
+                ui.click(yes)
+                wait_for(lambda: not ui.dialog(process.pid), process, 10, 'confirming overwrite')
+
+            config_path, config = wait_for(lambda: new_config(before_jobs), process, 15, 'creating a task in isolated logs')
+            work_dir = Path(config['work_dir']).resolve()
+            log_dir = Path(config['log_dir']).resolve()
+            assert log_dir.parent == data / 'logs' and config_path.parent == log_dir
+            assert work_dir.parent == data / 'cache', 'Temporary audio escaped the isolated cache'
+            assert Path(config['output_dir']).resolve() == target.parent and config['output_name'] == target.name
+            assert config['overwrite'] is overwrite and config['device'] == 'cpu'
+            assert config['overwrite_expected_sha256'] == (before_target['sha256'] if overwrite else None)
+            assert Path(config['model_path']).resolve() == model and 'markers' not in config
+            assert config['recognizer'] == 'whisper'
+            log = log_dir / 'run.log'
             peak = 0
             request_time = None
+            eta_observed = False
             deadline = started + timeout
             while time.monotonic() < deadline:
                 if process.poll() is not None:
@@ -215,36 +444,73 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
                     except psutil.NoSuchProcess:
                         pass
                 text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
-                if is_cancel and request_time is None and '语音转录' in text:
+                if cancelled and request_time is None and '语音转录' in text:
                     ui.click(stop)
                     request_time = time.monotonic()
+                if not eta_observed:
+                    eta_observed = any('预计剩余约' in value for value in ui.static_texts(window))
                 if ui.user.IsWindowEnabled(generate) and not children:
                     break
-                time.sleep(.1)
+                time.sleep(.05)
             else:
                 raise TimeoutError('Native GUI task exceeded validation deadline')
-            subtitles = list(job.glob('*.srt'))
             elapsed = time.monotonic() - started
-            entry = {'cancel': is_cancel, 'elapsed_seconds': round(elapsed, 3), 'peak_worker_rss_bytes': peak,
-                     'ui_ready_for_repeat': bool(ui.user.IsWindowEnabled(generate)), 'remaining_children': len(app.children(recursive=True))}
-            labels = ui.static_texts(window)
-            if is_cancel:
-                state = next((value for value in labels if value.startswith(('任务已取消', '任务已强制结束'))), None)
-                assert state, f'Native GUI did not confirm cancellation: {labels}'
-                assert request_time is not None and not subtitles, 'GUI cancellation produced subtitles or was not exercised'
+            state, elapsed_label = terminal(ui, window, cancelled)
+            entry = {'cancel': cancelled, 'elapsed_seconds': round(elapsed, 3), 'peak_worker_rss_bytes': peak,
+                     'ui_ready_for_repeat': bool(ui.user.IsWindowEnabled(generate)),
+                     'remaining_children': len(app.children(recursive=True)), 'output': str(target),
+                     'ui_terminal_state': state, 'ui_elapsed_label': elapsed_label,
+                     'eta_observed': eta_observed, 'job_config': str(config_path), 'overwrite': overwrite}
+            marker = json.loads((log_dir / '.task.json').read_text(encoding='utf-8'))
+            if cancelled:
+                assert request_time is not None, 'Transcription cancellation was not exercised'
+                assert target.exists() == (before_target is not None), 'Cancellation published an unexpected subtitle'
+                if before_target is not None:
+                    assert fingerprint(target) == before_target, 'Cancellation overwrote an existing subtitle'
+                assert marker['status'] == 'failed', 'Cancelled task storage was not marked finished'
+                assert (work_dir / 'audio.wav').exists(), 'Cancellation did not preserve the extracted audio'
                 entry['cancel_exit_seconds'] = round(time.monotonic() - request_time, 3)
                 assert entry['cancel_exit_seconds'] < 12, 'Cancellation failed to stop the process tree'
             else:
-                state = next((value for value in labels if value == '字幕生成完成'), None)
-                assert state, f'Native GUI did not confirm success: {labels}'
-                assert len(subtitles) == 1 and subtitles[0].read_text(encoding='utf-8-sig').strip(), 'GUI did not produce subtitles'
-                assert not (job / 'audio.wav').exists(), 'Success left an unrequested WAV'
-                entry['subtitle_bytes'] = subtitles[0].stat().st_size
-            entry['ui_terminal_state'] = state
-            assert digest(sample) == original, 'Input changed during native GUI processing'
+                assert target.is_file() and target.read_text(encoding='utf-8-sig').strip(), 'GUI did not produce subtitles'
+                assert marker['status'] == 'success', 'Successful task storage was not marked finished'
+                assert not (work_dir / 'audio.wav').exists(), 'Success left an unrequested cached WAV'
+                assert not (target.parent / 'audio.wav').exists(), 'Temporary audio leaked into the subtitle directory'
+                if before_target is not None:
+                    assert digest(target) != before_target['sha256'], 'Confirmed overwrite left the sentinel unchanged'
+                entry['subtitle_bytes'] = target.stat().st_size
+            assert_preserved()
             report['runs'].append(entry)
+            return target
+
+        run(default_target)
+        protected_subtitles[default_target] = fingerprint(default_target)
+        report['checks']['default_video_directory'] = True
+        decline_overwrite(default_target)
+        if repeat >= 2:
+            reject_changed_confirmation_target()
+        for index in range(1, repeat):
+            custom_target = custom_dir / ('自定义 字幕.srt' if index == 1 else f'重复运行 {index + 1}.srt')
+            ui.set_edit(output_edit, custom_dir)
+            ui.set_edit(name_edit, custom_target.name)
+            if index == 1:
+                custom_target.write_text('1\n00:00:00,000 --> 00:00:01,000\nKEEP EXISTING UNTIL YES\n', encoding='utf-8-sig')
+            run(custom_target, overwrite=index == 1)
+            protected_subtitles[custom_target] = fingerprint(custom_target)
+            report['checks']['custom_output_filename_and_confirmed_overwrite'] = True
+        if cancel:
+            # Cancel after granting overwrite permission: the already generated
+            # subtitle must survive even though the user permitted replacement.
+            ui.set_edit(output_edit, '')
+            ui.set_edit(name_edit, default_target.name)
+            run(default_target, overwrite=True, cancelled=True)
+            report['checks']['cancel_preserved_existing_subtitle'] = True
+        assert not any(path.is_dir() for path in media_dir.iterdir()), 'Default output created task subdirectories'
+        assert not any(path.is_dir() for path in custom_dir.iterdir()), 'Custom output created task subdirectories'
+        assert_preserved()
         # The report records terminal states above; this step only verifies clean shutdown.
-        ui.user.PostMessageW(window, 0x10, 0, 0)  # WM_CLOSE
+        if not ui.user.PostMessageW(window, 0x10, 0, 0):  # WM_CLOSE
+            raise ctypes.WinError(ctypes.get_last_error())
         process.wait(timeout=15)
         assert process.returncode == 0
         report['passed'] = True
@@ -252,14 +518,27 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
         report['error'] = str(error)
         raise
     finally:
-        if process is not None and process.poll() is None:
-            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
-            process.wait(timeout=15)
-        if previous is None:
-            settings.unlink(missing_ok=True)
-        else:
-            settings.write_bytes(previous)
-        (output / 'native-ui-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        try:
+            if process is not None and process.poll() is None:
+                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+                process.wait(timeout=15)
+        finally:
+            passed_before_cleanup = report['passed']
+            report['checks']['original_input_preserved'] = safe_fingerprint(sample) == original
+            report['checks']['user_model_preserved'] = safe_fingerprint(model) == original_model
+            report['checks']['media_copy_preserved'] = safe_fingerprint(media) == original_copy
+            report['passed'] = report['passed'] and all(report['checks'][key] for key in
+                ('original_input_preserved', 'user_model_preserved', 'media_copy_preserved'))
+            try:
+                media.unlink(missing_ok=True)  # Only the test-owned copy, never the original audio/video.
+                report['fixture_media_copy_removed'] = True
+            except OSError as error:
+                report['fixture_media_copy_removed'] = False
+                report['cleanup_error'] = str(error)
+                report['passed'] = False
+            (output / 'native-ui-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+            if passed_before_cleanup and not report['passed']:
+                raise RuntimeError('Input/model preservation or test media cleanup failed; see native-ui-report.json')
     return report
 
 

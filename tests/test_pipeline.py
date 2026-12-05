@@ -82,6 +82,28 @@ def test_keep_wav(media, monkeypatch):
     assert '你好' in (out / 'subtitles.zh.srt').read_text(encoding='utf-8-sig')
 
 
+def test_custom_model_path_uses_selected_backend_and_original_output_pipeline(media, monkeypatch):
+    tmp, video = media
+    model = tmp / 'custom name.pt'
+    model.write_bytes(b'custom model')
+    config, out = config_for(tmp, video, recognizer='whisper', model_path=str(model))
+    config.pop('model')
+    calls = []
+
+    def backend(audio, model_path, language, requested_device, progress, check_cancel):
+        calls.append((model_path, language, requested_device))
+        assert audio.is_file()
+        check_cancel()
+        progress('recognition complete', 100)
+        return [Segment(0, 1, 'custom model speech')]
+
+    monkeypatch.setattr(worker, 'get_recognizer', lambda name: backend if name == 'whisper' else None)
+    worker.run_job(config)
+    assert calls == [(model, 'zh', 'cpu')]
+    assert 'custom model speech' in (out / 'subtitles.zh.srt').read_text(encoding='utf-8-sig')
+    assert not (out / 'audio.wav').exists()
+
+
 def test_cancel_and_failure_do_not_publish_srt(media, monkeypatch):
     tmp, video = media
     def cancel(*args):

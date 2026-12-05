@@ -34,6 +34,8 @@ class WindowsUI:
         self.user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         self.user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         self.user.IsWindowEnabled.argtypes = [wintypes.HWND]
+        self.user.IsWindowVisible.argtypes = [wintypes.HWND]
+        self.user.IsWindowVisible.restype = wintypes.BOOL
         self.user.GetDlgCtrlID.argtypes = [wintypes.HWND]
         self.user.GetParent.argtypes = [wintypes.HWND]
         self.user.GetParent.restype = wintypes.HWND
@@ -41,11 +43,17 @@ class WindowsUI:
             wintypes.LPARAM, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
         self.user.SendMessageTimeoutW.restype = wintypes.LPARAM
         self.user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        self.user.PostMessageW.restype = wintypes.BOOL
         self.kernel.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
         self.kernel.GlobalAlloc.restype = wintypes.HANDLE
         self.kernel.GlobalLock.argtypes = [wintypes.HANDLE]
         self.kernel.GlobalLock.restype = ctypes.c_void_p
         self.kernel.GlobalUnlock.argtypes = [wintypes.HANDLE]
+        self.kernel.GlobalUnlock.restype = wintypes.BOOL
+        self.kernel.GlobalFlags.argtypes = [wintypes.HANDLE]
+        self.kernel.GlobalFlags.restype = wintypes.UINT
+        self.kernel.GlobalFree.argtypes = [wintypes.HANDLE]
+        self.kernel.GlobalFree.restype = wintypes.HANDLE
 
     def text(self, window):
         size = self.user.GetWindowTextLengthW(window) + 1
@@ -71,7 +79,7 @@ class WindowsUI:
             self.user.GetWindowThreadProcessId(window, ctypes.byref(owner))
             name = ctypes.create_unicode_buffer(128)
             self.user.GetClassNameW(window, name, 128)
-            if owner.value == pid and name.value == 'OfflineSubtitlesNativeHost':
+            if owner.value == pid and name.value == 'OfflineSubtitlesNativeHost' and self.user.IsWindowVisible(window):
                 return window
         return None
 
@@ -94,17 +102,46 @@ class WindowsUI:
             raise RuntimeError('Required native button is disabled')
         self.send(control, 0xF5)  # BM_CLICK, routes through the real command handler.
 
+    def static_texts(self, window):
+        result = []
+        for child in self.windows(window):
+            name = ctypes.create_unicode_buffer(32)
+            self.user.GetClassNameW(child, name, 32)
+            if name.value.lower() == 'static':
+                value = self.text(child)
+                if value:
+                    result.append(value)
+        return result
+
     def drop_media(self, window, path):
         # DROPFILES (20 bytes), followed by a double-NUL Unicode filename list.
         import struct
         payload = struct.pack('<IiiII', 20, 0, 0, 0, 1) + (str(path) + '\0\0').encode('utf-16-le')
         handle = self.kernel.GlobalAlloc(0x42, len(payload))
-        address = self.kernel.GlobalLock(handle)
-        if not handle or not address:
+        if not handle:
             raise ctypes.WinError(ctypes.get_last_error())
-        ctypes.memmove(address, payload, len(payload))
+        address = self.kernel.GlobalLock(handle)
+        if not address:
+            error = ctypes.get_last_error()
+            self.kernel.GlobalFree(handle)
+            raise ctypes.WinError(error)
+        try:
+            ctypes.memmove(address, payload, len(payload))
+        except BaseException:
+            self.kernel.GlobalUnlock(handle)
+            self.kernel.GlobalFree(handle)
+            raise
         self.kernel.GlobalUnlock(handle)
-        self.send(window, 0x233, handle)  # App calls DragFinish to free the block.
+        # PostMessage's cross-process WM_DROPFILES path copies the HGLOBAL into
+        # the target process. SendMessageTimeout does not perform that transfer.
+        # Success consumes the local block; the app frees its copy with DragFinish.
+        if not self.user.PostMessageW(window, 0x233, handle, 0):
+            error = ctypes.get_last_error()
+            # Failure may occur before or after the internal global-data copy.
+            # Free only a block that still exists in this process.
+            if self.kernel.GlobalFlags(handle) != 0x8000:  # GMEM_INVALID_HANDLE
+                self.kernel.GlobalFree(handle)
+            raise ctypes.WinError(error)
 
     def select_track(self, window, track):
         combo = self.control(window, control_id=105)
@@ -151,8 +188,8 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         app = psutil.Process(process.pid)
         window = wait_for(lambda: ui.main_window(process.pid), process, 30, 'starting the native window')
-        generate = ui.control(window, caption='生成字幕')
-        stop = ui.control(window, caption='取消任务')
+        generate = wait_for(lambda: ui.control(window, caption='生成字幕'), process, 30, 'creating the Run button')
+        stop = wait_for(lambda: ui.control(window, caption='取消任务'), process, 30, 'creating the Cancel button')
         ui.drop_media(window, sample)
         wait_for(lambda: ui.user.IsWindowEnabled(generate), process, 30, 'probing media')
         ui.select_track(window, track)
@@ -190,17 +227,23 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             elapsed = time.monotonic() - started
             entry = {'cancel': is_cancel, 'elapsed_seconds': round(elapsed, 3), 'peak_worker_rss_bytes': peak,
                      'ui_ready_for_repeat': bool(ui.user.IsWindowEnabled(generate)), 'remaining_children': len(app.children(recursive=True))}
+            labels = ui.static_texts(window)
             if is_cancel:
+                state = next((value for value in labels if value.startswith(('任务已取消', '任务已强制结束'))), None)
+                assert state, f'Native GUI did not confirm cancellation: {labels}'
                 assert request_time is not None and not subtitles, 'GUI cancellation produced subtitles or was not exercised'
                 entry['cancel_exit_seconds'] = round(time.monotonic() - request_time, 3)
                 assert entry['cancel_exit_seconds'] < 12, 'Cancellation failed to stop the process tree'
             else:
+                state = next((value for value in labels if value == '字幕生成完成'), None)
+                assert state, f'Native GUI did not confirm success: {labels}'
                 assert len(subtitles) == 1 and subtitles[0].read_text(encoding='utf-8-sig').strip(), 'GUI did not produce subtitles'
                 assert not (job / 'audio.wav').exists(), 'Success left an unrequested WAV'
                 entry['subtitle_bytes'] = subtitles[0].stat().st_size
+            entry['ui_terminal_state'] = state
             assert digest(sample) == original, 'Input changed during native GUI processing'
             report['runs'].append(entry)
-        # Record the actual populated interface after repeat/cancel and clean shutdown.
+        # The report records terminal states above; this step only verifies clean shutdown.
         ui.user.PostMessageW(window, 0x10, 0, 0)  # WM_CLOSE
         process.wait(timeout=15)
         assert process.returncode == 0

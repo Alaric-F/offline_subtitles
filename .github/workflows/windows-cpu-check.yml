@@ -1,0 +1,86 @@
+name: Windows CPU component check
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        type: string
+        required: false
+        default: ''
+      base_sha:
+        type: string
+        required: false
+        default: ''
+      upload_components:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Frozen Windows CPU
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+      PIP_NO_CACHE_DIR: '1'
+      FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+      FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the merge with the captured main revision
+        if: inputs.base_sha != ''
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff $env:BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'The proposed merge conflicts with main' }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Fetch checksum-pinned Windows FFmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile ffmpeg.zip
+          if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'SHA-256 mismatch' }
+          Expand-Archive ffmpeg.zip ffmpeg-dist
+          Remove-Item ffmpeg.zip
+          $Binary = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $License = Get-ChildItem ffmpeg-dist -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING)' } | Select-Object -First 1
+          if (-not $Binary -or -not $License) { throw 'Missing FFmpeg executable or license' }
+          "FFMPEG_DIR=$($Binary.Directory.FullName)" | Out-File $env:GITHUB_ENV -Append
+          "FFMPEG_LICENSE=$($License.FullName)" | Out-File $env:GITHUB_ENV -Append
+          # The Python pipeline tests run before asset staging. Put FFmpeg on PATH
+          # now so those real extraction checks cannot silently skip.
+          $Binary.Directory.FullName | Out-File $env:GITHUB_PATH -Append
+      - name: Build and exercise the final Windows components
+        shell: pwsh
+        run: |
+          ./scripts/build_native_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/native-ci
+      - name: Preserve Windows validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-cpu-verification
+          path: |
+            dist/native-ci/verification
+            build/native-layout-*/verification
+            build/native-develop/Testing/Temporary/LastTest.log
+            build/native-develop/native-layout-report.json
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Preserve separate components when requested
+        if: inputs.upload_components
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-cpu-components
+          path: dist/native-ci/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

@@ -22,6 +22,18 @@ Release 链接支持兼容下载器断点续传和多线程下载，实际速度
 
 需要使用 Windows 内置 ZIP 解压的用户，也可下载前一版约 3.62 GB 的 ZIP 包。该 Actions 下载需要登录，产物默认保留 7 天。[打开 ZIP 下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)
 
+## 初始化诊断更新
+
+v0.1.0 在提取音轨后初始化 PyTorch、Whisper 和计算设备时，会保留旧的提取进度，旧日志也未记录这些阶段。初始化诊断更新会分别显示并记录初始化、模型加载、音频准备和转录阶段，以及实际使用的 CPU 或 CUDA。初始化等待超过 60 秒时会记录一次诊断堆栈，供排查具体阻塞位置。
+
+已有完整包的用户可安装约 **141 MB** 的轻量更新。此更新已在 Windows 上从实际发布的 v0.1.0 完整包组装新目录，并通过 EXE 和真实样片验证。[下载初始化诊断更新 ZIP](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64-update.zip)
+
+1. 关闭当前程序，将更新 ZIP 解压到一个新文件夹。
+2. 双击 `apply_update.cmd`，按提示将含有 `OfflineSubtitles.exe` 的旧软件文件夹拖入窗口并回车。
+3. 更新完成后，从同级新生成的 `<旧文件夹名>-updated` 目录运行 `OfflineSubtitles.exe`。
+
+更新会校验并复用旧目录中的大型组件和模型。自行添加的其他模型和历史输出可从旧目录获取。诊断时可先选择 `base` 与 CPU，遇到初始化等待可查看新任务目录的 `run.log`。用户机器上的实际阻塞原因需结合该日志确认。[更新包 SHA-256](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64-update.zip.sha256)
+
 ## 界面预览
 
 ![离线字幕工坊 GUI，展示音轨选择、转录设置和英文字幕生成完成状态](evidence/gui-source-completed.png)

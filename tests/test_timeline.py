@@ -1,5 +1,6 @@
 """Real FFmpeg sample/timestamp checks, independent of ASR model timing."""
 from array import array
+from fractions import Fraction
 import json
 from pathlib import Path
 import shutil
@@ -128,10 +129,27 @@ def test_aac_encoder_priming_is_not_added_twice(tools, tmp_path):
     run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=10:d=2",
         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1",
         "-filter_complex", "[1:a]asetpts=PTS+0.25/TB[a]", "-map", "0:v", "-map", "[a]",
-        "-c:v", "mpeg4", "-c:a", "aac", "-avoid_negative_ts", "disabled", source)
+        "-c:v", "mpeg4", "-c:a", "aac", "-movie_timescale", "1000",
+        "-avoid_negative_ts", "disabled", source)
+    info = inspect(ffprobe, source)
+    frames = json.loads(run(ffprobe, "-v", "error", "-select_streams", "a:0", "-show_frames",
+                            "-show_entries", "frame=pts", "-of", "json", source).stdout)["frames"]
+    # AAC pre-echo and priming vary by encoder version. Its first audible sample
+    # need not be the original sine's .25 s start. Use decoded frame timestamps
+    # after edit-list/skip-sample handling and independent unaligned PCM instead.
+    first_pts = Fraction(frames[0]["pts"]) * Fraction(info["streams"][1]["time_base"])
+    padding = (first_pts - Fraction(str(timeline_origin(info)))) * 16000
+    assert padding > 0 and padding.denominator == 1
+    reference = array("h", run(ffmpeg, "-v", "error", "-i", source, "-map", "0:a:0",
+                               "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000",
+                               "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1").stdout)
     output = tmp_path / "audio.wav"
-    run(*extract_command(ffmpeg, source, 1, output, timeline_origin(inspect(ffprobe, source))))
-    assert first_sound(pcm(output)) == pytest.approx(.25, abs=.002)
+    run(*extract_command(ffmpeg, source, 1, output, timeline_origin(info)))
+    actual = pcm(output)
+    padding = int(padding)
+    assert len(actual) == padding + len(reference)
+    assert all(sample == 0 for sample in actual[:padding])
+    assert actual[padding:] == reference
 
 
 def test_long_resampling_does_not_accumulate_duration_drift(tools, tmp_path):

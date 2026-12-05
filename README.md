@@ -3,8 +3,20 @@
 面向 Windows 10/11 x64 的便携字幕 GUI，使用 **官方 OpenAI Whisper**。
 最终范围：中文音轨生成中文 SRT，英文音轨生成英文 SRT；不包含翻译模型、互译或双语输出。
 
-**交付状态：源码已实现并在 Linux CPU 环境完成部分验证；尚未生成或验证 Windows 可执行文件。**
-具体证据及未完成项目见 [VALIDATION.md](VALIDATION.md)。本目录不是已验收的 Windows 便携程序。
+**交付状态：Windows x64 便携包已构建，打包后的 EXE 已通过资产校验、CPU 模型推理、GUI 启动和真实多音轨英文样片转录检查。**
+Windows 干净设备、断网和 NVIDIA GPU 的实际验收仍待完成。Linux 源码验证记录见 [VALIDATION.md](VALIDATION.md)，最新 Windows 自动检查见[构建记录](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)。
+
+## 下载便携包
+
+在[已验证的 Windows 构建页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)的 Artifacts 区域下载 `OfflineSubtitles-windows-x64`，其中包含便携 ZIP 和 SHA-256 校验文件，约 3.62 GB。GitHub 下载构建产物需要登录，产物按当前配置保留 7 天。
+
+解压下载的产物，再解压其中的便携 ZIP，保留完整的 `OfflineSubtitles` 目录，双击 `OfflineSubtitles.exe` 启动。包内包含多语言 `base` 模型、FFmpeg 和 CUDA 运行库。
+
+## 界面预览
+
+![离线字幕工坊 GUI，展示音轨选择、转录设置和英文字幕生成完成状态](evidence/gui-source-completed.png)
+
+截图来自 Linux CPU 环境中的源码 GUI，展示英文样片转录完成后的界面。
 
 ## 使用流程
 
@@ -31,18 +43,20 @@ audio.wav         # 16 kHz / 单声道 / PCM；是否保留由开关控制
 进度由提取和 Whisper 音频帧处理进度组成，**不是剩余时间预测**。模型加载和单段解码期间可能短暂停留。
 取消先发送中止请求，5 秒后仍未退出则终止工作进程树，包括 FFmpeg。
 
-## RTX 3050 Ti Laptop 4 GB 建议
+## 配置与模型选择建议
 
-| 选项 | 建议 |
+| 项目 | 建议 |
 |---|---|
-| 默认 | 多语言 `base` + 自动设备（CUDA 可用时使用 CUDA） |
-| 更高识别质量 | 尝试多语言 `small`；需在目标机测试显存峰值和速度 |
-| 显存不足 | 改用 `base`、关闭占用显存的其他程序，或选择 CPU |
-| RTX 4070 Ti | 可重新评估 `small` / `medium` / `large-v3`；先准备对应模型并实测 |
+| 系统与 CPU | Windows 10/11 x64，建议使用现代多核 x64 处理器。CPU 模式适合没有独立显卡的设备 |
+| 内存 | 建议从 8 GB RAM 和 `base` 模型起步。更大的模型或较长素材需要预留更多内存，并用实际素材测试 |
+| 磁盘 | 为 GB 级便携目录、额外模型、音频缓存和字幕输出预留空间，保留 WAV 时还需考虑素材总时长。源码构建建议至少 20 GB 可用空间 |
+| 可选 GPU | 使用兼容所带 CUDA 运行库的 NVIDIA 显卡和驱动，自动设备会在 CUDA 可用时使用 CUDA |
+| 模型选择 | 默认使用多语言 `base`，可按内存、显存和素材尝试 `tiny`、`small`、`medium` 或 `large-v3`，并提前准备对应模型 |
+| 显存不足 | 选择较小模型、关闭占用显存的其他程序，或选择 CPU |
 
 模型必须是多语言版，不能使用仅支持英文的 `.en` 模型满足中文需求。
 Whisper 的准确率、断句和静音误识别与素材有关；清理标记不等于消除所有幻觉。含专业术语或长时间背景音乐的结果需要人工复核。
-当前未实测目标显卡，不承诺特定速度或显存峰值。
+处理速度、内存和显存占用随模型、硬件及素材变化，请用自己的素材评估。
 
 ## 真正的便携包
 
@@ -119,7 +133,7 @@ CUDA 运行库体积较大，便携包预计是 GB 级；这不是一个几十 M
 FFmpeg 9.1 Windows 静态发行版的下载地址和 SHA-256 已固定，且已与发行方公布的校验值核对；无需手工填写输入。工作流会再次验证下载的文件。
 默认创建含 CUDA 运行库的包，但普通 runner 上只能做 CPU 验证。构建产物与验证记录分别作为 artifacts 保存。
 
-用户要求不使用任何付费功能。首次构建已主动取消，尚未验证 Windows EXE；在确认免费额度及禁止超额付费前不要重跑。实际构建结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流还会对打包后的程序运行真实多音轨英文样片，最后输出 ZIP64 便携包和 SHA-256。当前 Codex Cloud 开发环境仍为 Linux，Windows 构建由 GitHub runner 完成。
+项目要求不使用任何付费功能；运行前应核实可用免费额度及付费限制。首次构建曾主动取消，2026-12-05 的后续构建已通过 Windows EXE 自动检查。实际结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流会对打包后的程序运行真实多音轨英文样片，最后输出 ZIP64 便携包和 SHA-256。Codex Cloud 源码开发环境为 Linux，Windows 构建由 GitHub runner 完成。
 
 ## Windows 目标机验收
 
@@ -128,7 +142,7 @@ FFmpeg 9.1 Windows 静态发行版的下载地址和 SHA-256 已固定，且已�
 - 直接双击 GUI，检查无缺失 DLL、界面能显示、视频拖放可用；验证 100% / 150% DPI。
 - 用实际中文和英文素材分别生成原文 SRT，检查语言、时间轴和中文显示。
 - 用至少两条音轨的文件核对选择确实生效，而非始终转录第一条音轨。
-- 在目标 RTX 3050 Ti 上选择 CUDA 运行，记录驱动、显存峰值、处理时长；同时验证 CPU 模式。
+- 在支持 CUDA 的 NVIDIA 显卡上运行，记录显卡型号、驱动、显存峰值、处理时长，并验证 CPU 模式。
 - 分别勾选/取消保留 WAV；对比原视频 SHA-256，确认未被修改。
 - 在提取和转录阶段分别取消，确认进程结束、无遗留 FFmpeg、无“成功”误报。
 - 检查无音轨/损坏文件、只读输出目录、缺失模型、显存不足时的反馈和日志。

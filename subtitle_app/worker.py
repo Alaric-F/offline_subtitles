@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-import faulthandler
-import gc
+import argparse
 import hashlib
-import importlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 import wave
 
+from .backends import Recognizer, get_recognizer
 from .core import (Segment, asset_root, clean_text, executable, extract_command,
-                   parse_probe, read_json, render_srt, subprocess_flags, write_srt)
+                   parse_probe, read_json, render_srt, subprocess_flags, timeline_origin, write_srt)
 
 CANCELLED = threading.Event()
 CHILD_LOCK = threading.Lock()
@@ -109,12 +109,13 @@ def probe(video: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path) -> None:
+def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path,
+            timeline_start: float = 0.0) -> None:
     global CHILD
     with (log_dir / "ffmpeg.log").open("w", encoding="utf-8") as error_log:
         with CHILD_LOCK:
             check_cancel()
-            CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav),
+            CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav, timeline_start),
                                      stdout=subprocess.PIPE, stderr=error_log, text=True,
                                      encoding="utf-8", **subprocess_flags())
             process = CHILD
@@ -140,77 +141,32 @@ def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir:
                 CHILD = None
 
 
-def recognize(wav: Path, model_name: str, language: str, requested_device: str) -> list[Segment]:
-    emit("progress", stage="初始化 PyTorch 推理引擎", percent=14)
-    # Capture a Python stack if native DLL loading or device discovery stalls.
-    # This records diagnostics without terminating a slow initialization.
-    faulthandler.dump_traceback_later(60, repeat=False)
-    try:
-        import torch
-        emit("progress", stage="初始化 Whisper 语音组件", percent=14)
-        import whisper
-        import numpy as np
-        torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
-        emit("progress", stage="检测计算设备", percent=14)
-        device = "cuda" if requested_device == "auto" and torch.cuda.is_available() else requested_device
-        if device == "auto":
-            device = "cpu"
-        if device == "cuda" and not torch.cuda.is_available():
-            raise RuntimeError("CUDA 不可用。请检查 NVIDIA 驱动和 CUDA 版运行库，或选择 CPU。")
-    finally:
-        faulthandler.cancel_dump_traceback_later()
-    model_path = asset_root() / "models" / "whisper" / f"{model_name}.pt"
+def resolve_model_path(config: dict) -> Path:
+    if config.get("model_path") is not None:
+        model_path = Path(config["model_path"])
+        if not model_path.is_absolute():
+            raise ValueError("model_path 必须是 .pt 模型文件的绝对路径。")
+    else:
+        model_name = config.get("model", "base")
+        if model_name not in {"tiny", "base", "small", "medium", "large-v3"}:
+            raise ValueError("不支持的 Whisper 模型名称，请使用 model_path 指定本地 .pt 文件。")
+        model_path = asset_root() / "models" / "whisper" / f"{model_name}.pt"
+    if model_path.suffix.lower() != ".pt":
+        raise ValueError("whisper 后端仅支持 .pt 模型文件。")
     if not model_path.is_file():
-        raise FileNotFoundError(f"缺少 Whisper 模型：{model_path}。运行时不会自动下载。")
-    emit("progress", stage=f"加载 Whisper {model_name} · {device}", percent=15)
-    try:
-        model = whisper.load_model(str(model_path), device=device)
-    except torch.cuda.OutOfMemoryError as exc:
-        raise RuntimeError("加载模型时显存不足。请改用 base 或 CPU。") from exc
-    check_cancel()
-    # Official Whisper uses tqdm for its audio-frame progress. Hook its module only
-    # inside this disposable worker, retaining Whisper's long-audio scheduling.
-    module = importlib.import_module("whisper.transcribe")
-    original = module.tqdm.tqdm
+        raise FileNotFoundError(f"缺少离线 Whisper 模型：{model_path}")
+    return model_path.resolve()
 
-    class Progress(original):
-        def __init__(self, *args, **kwargs):
-            kwargs["disable"] = False
-            super().__init__(*args, **kwargs)
-        def display(self, *args, **kwargs):
-            return None
-        def update(self, n=1):
-            check_cancel()
-            result = super().update(n)
-            if self.total:
-                emit("progress", stage=f"语音转录 · {device}", percent=15 + min(80, int(self.n / self.total * 80)))
-            return result
 
-    module.tqdm.tqdm = Progress
-    try:
-        emit("progress", stage=f"准备音频 · {device}", percent=15)
-        # Extraction already produced PCM16/16 kHz/mono. Pass samples directly
-        # so official Whisper need not spawn a second ffmpeg console on Windows.
-        with wave.open(str(wav), "rb") as file:
-            if (file.getnchannels(), file.getsampwidth(), file.getframerate()) != (1, 2, 16000):
-                raise ValueError("提取的 WAV 格式不正确")
-            audio = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
-        emit("progress", stage=f"语音转录 · {device}", percent=15)
-        with torch.inference_mode():
-            # Keep official decoding defaults, including retries for repetitive
-            # or low-confidence output; a scalar temperature disables those retries.
-            result = model.transcribe(audio, language=language, task="transcribe",
-                                      fp16=device == "cuda", verbose=False)
-    except torch.cuda.OutOfMemoryError as exc:
-        raise RuntimeError("显存不足。4 GB 显卡请改用 base，或选择 CPU；关闭其他占用显存的程序后重试。") from exc
-    finally:
-        module.tqdm.tqdm = original
-        del model
-        gc.collect()
-        if device == "cuda":
-            torch.cuda.empty_cache()
-    check_cancel()
-    return [Segment(float(s["start"]), float(s["end"]), s["text"]) for s in result["segments"]]
+def recognize(wav: Path, model_name: str | Path, language: str, requested_device: str,
+              backend: Recognizer | None = None) -> list[Segment]:
+    model_path = model_name if isinstance(model_name, Path) else resolve_model_path({"model": model_name})
+    recognizer = backend or get_recognizer("whisper")
+
+    def progress(stage: str, percent: int) -> None:
+        emit("progress", stage=stage, percent=14 + round(percent * .81))
+
+    return recognizer(wav, model_path, language, requested_device, progress, check_cancel)
 
 
 def run_job(config: dict) -> None:
@@ -219,23 +175,21 @@ def run_job(config: dict) -> None:
     language = config["language"]
     if language not in {"en", "zh"}:
         raise ValueError("不支持的语言或任务")
-    if config["model"] not in {"tiny", "base", "small", "medium", "large-v3"}:
-        raise ValueError("不支持的 Whisper 模型")
+    backend = get_recognizer(config.get("recognizer", "whisper"))
+    model_path = resolve_model_path(config)
     if config["device"] not in {"auto", "cuda", "cpu"}:
         raise ValueError("不支持的设备")
     executable("ffmpeg")
-    model_path = asset_root() / "models" / "whisper" / f'{config["model"]}.pt'
-    if not model_path.is_file():
-        raise FileNotFoundError(f"缺少离线 Whisper 模型：{model_path}")
     emit("progress", stage="检查音轨", percent=0)
-    tracks, duration = parse_probe(probe(video))
+    media_info = probe(video)
+    tracks, duration = parse_probe(media_info)
     track = int(config["track"])
     if track not in {t.index for t in tracks}:
         raise ValueError("所选音轨已不存在，请重新读取视频")
     wav = out / "audio.wav"
-    extract(video, track, wav, duration, out)
+    extract(video, track, wav, duration, out, timeline_origin(media_info))
     emit("progress", stage="音轨提取完成", percent=14)
-    segments = recognize(wav, config["model"], language, config["device"])
+    segments = recognize(wav, model_path, language, config["device"], backend)
     cleaned = [Segment(s.start, s.end, clean_text(s.text, config["markers"])) for s in segments]
     cleaned = [s for s in cleaned if s.text and s.end > s.start]
     if not cleaned:
@@ -261,7 +215,6 @@ def run_job(config: dict) -> None:
 def self_check(deep: bool = False) -> None:
     import torch
     import whisper
-    from PySide6 import QtCore
     root = asset_root()
     for name in ("ffmpeg", "ffprobe"):
         result = subprocess.run([str(executable(name)), "-version"], capture_output=True, timeout=20, **subprocess_flags())
@@ -282,11 +235,10 @@ def self_check(deep: bool = False) -> None:
                 actual = hashlib.file_digest(handle, "sha256").hexdigest()
             if actual != expected:
                 raise RuntimeError(f"资产校验失败：{relative}")
-    if not list((root / "models" / "whisper").glob("*.pt")):
-        raise FileNotFoundError("没有 Whisper 模型")
     report = {"python": sys.version, "torch": torch.__version__, "cuda_available": torch.cuda.is_available(),
               "cuda_runtime": torch.version.cuda, "whisper": whisper.__version__,
-              "qt": QtCore.qVersion(), "assets": str(root), "hashes_verified": deep,
+              "assets": str(root), "hashes_verified": deep,
+              "models": sorted(path.name for path in (root / "models" / "whisper").glob("*.pt")),
               "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}
     emit("self_check", **report)
 
@@ -296,6 +248,10 @@ def cli(args: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if stream and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    if args and args[0] == "--capabilities":
+        emit("capabilities", protocol_version=1, recognizers=["whisper"], model_formats=["pt"],
+             supports_model_path=True, device_requests=["auto", "cpu", "cuda"])
+        return 0
     if sys.platform != "win32":
         try:
             os.setsid()
@@ -308,16 +264,25 @@ def cli(args: list[str]) -> int:
         elif args[0] == "--self-check":
             self_check("--deep" in args)
         elif args[0] == "--model-check":
-            import numpy as np
-            import torch
-            import whisper
-            torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
-            paths = sorted((asset_root() / "models" / "whisper").glob("*.pt"), key=lambda p: p.stat().st_size)
-            model = whisper.load_model(str(paths[0]), device="cpu")
-            # Real inference validates packaged assets/imports, not recognition quality.
-            model.transcribe(np.zeros(16000, dtype=np.float32), language="en", fp16=False)
-            del model
-            emit("model_check", model=paths[0].name, whisper_inference_completed=True)
+            parser = argparse.ArgumentParser(prog="--model-check")
+            parser.add_argument("--model-path", type=Path)
+            model_args = parser.parse_args(args[1:])
+            if model_args.model_path is not None:
+                model_path = resolve_model_path({"model_path": model_args.model_path})
+            else:
+                paths = sorted((asset_root() / "models" / "whisper").glob("*.pt"), key=lambda path: path.stat().st_size)
+                if not paths:
+                    raise FileNotFoundError("没有 Whisper 模型，请用 --model-path 指定本地 .pt 文件。")
+                model_path = paths[0]
+            with tempfile.TemporaryDirectory(prefix="whisper-model-check-") as directory:
+                audio = Path(directory) / "silence.wav"
+                with wave.open(str(audio), "wb") as file:
+                    file.setnchannels(1)
+                    file.setsampwidth(2)
+                    file.setframerate(16000)
+                    file.writeframes(bytes(32000))
+                recognize(audio, model_path, "en", "cpu")
+            emit("model_check", model=model_path.name, whisper_inference_completed=True)
         else:
             run_job(read_json(Path(args[1])))
         return 0

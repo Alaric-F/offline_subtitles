@@ -53,7 +53,7 @@ bool important(const BackendEvent& event) {
     const auto type = data.find("type");
     if (type == data.end() || !type->is_string()) return false;
     const auto value = type->get<std::string>();
-    return value == "probe" || value == "done" || value == "error" || value == "cancelled";
+    return value == "probe" || value == "done" || value == "error" || value == "cancelled" || value == "capabilities";
 }
 
 void post(const std::shared_ptr<BackendMailbox>& mailbox, std::unique_ptr<BackendEvent> event) {

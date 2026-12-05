@@ -15,52 +15,6 @@ concurrency:
 jobs:
   build:
     if: ${{ github.ref == 'refs/heads/develop' && !github.event.repository.private && inputs.free_usage_confirmed }}
-    runs-on: windows-2022
-    timeout-minutes: 60
-    env:
-      PYTHONUTF8: '1'
-      PIP_NO_CACHE_DIR: '1'
-      FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
-      FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          architecture: x64
-      - name: Fetch checksum-pinned Windows FFmpeg
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest $env:FFMPEG_URL -OutFile ffmpeg.zip
-          if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'SHA-256 mismatch' }
-          Expand-Archive ffmpeg.zip ffmpeg-dist
-          Remove-Item ffmpeg.zip
-          $Binary = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          $License = Get-ChildItem ffmpeg-dist -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING)' } | Select-Object -First 1
-          if (-not $Binary -or -not $License) { throw 'Missing FFmpeg executable or license' }
-          "FFMPEG_DIR=$($Binary.Directory.FullName)" | Out-File $env:GITHUB_ENV -Append
-          "FFMPEG_LICENSE=$($License.FullName)" | Out-File $env:GITHUB_ENV -Append
-      - name: Build one worker and native host, verify CPU/custom model, package components
-        shell: pwsh
-        run: |
-          ./scripts/build_native_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/native-develop
-      - name: Preserve development verification
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-develop-verification
-          path: |
-            dist/native-develop/verification
-            build/native-layout-*/verification
-            build/native-develop/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore
-          retention-days: 3
-      - name: Upload separate development components
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-develop-cpu-components
-          path: dist/native-develop/packages
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
+    uses: ./.github/workflows/windows-cpu-check.yml
+    with:
+      upload_components: true

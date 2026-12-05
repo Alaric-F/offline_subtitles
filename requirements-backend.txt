@@ -1,0 +1,3 @@
+# Install the selected CPU/CUDA torch build separately.
+openai-whisper==20250625
+numpy==2.2.5

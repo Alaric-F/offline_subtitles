@@ -1,5 +1,6 @@
 #include "../process_controller.h"
 #include "../settings.h"
+#include "../backend_protocol.h"
 
 #include <iostream>
 #include <memory>
@@ -40,6 +41,15 @@ void descendant() {
 }
 
 int fixture(const std::wstring& mode) {
+    if (mode == L"capabilities" || mode == L"capabilities-fail") {
+        std::cout << R"({"type":"capabilities","protocol_version":1,"recognizers":["whisper"],"model_formats":["pt"],"supports_model_path":true,"device_requests":["auto","cpu","cuda"]})" << '\n' << std::flush;
+        for (int index = 0; index < 3000; ++index) std::cerr << "component log " << index << '\n';
+        return mode == L"capabilities" ? 0 : 9;
+    }
+    if (mode == L"legacy-capabilities") {
+        std::cout << R"({"type":"error","message":"unsupported argument"})" << '\n' << std::flush;
+        return 1;
+    }
     if (mode == L"descendant") { Sleep(60000); return 0; }
     if (mode == L"happy") {
         std::cout << "{\"type\":\"progress\",\"stage\":\"";
@@ -75,10 +85,11 @@ void verify_case(HWND window, const std::wstring& mode, std::uint64_t generation
     std::wstring error;
     require(process.start(window, generation, self().wstring(), {L"--fixture", mode}, error),
         "controller failed to start fixture");
-    if (mode == L"burst") Sleep(500); // Deliberately stop pumping to exercise coalesced delivery.
+    if (mode == L"burst" || mode == L"capabilities") Sleep(500); // Exercise coalesced delivery.
     ULONGLONG started = GetTickCount64();
     bool sent = false, killed = false, exited = false, stdout_seen = false, stderr_seen = false;
     bool fragmented_unicode_seen = false;
+    WorkerCapabilities declared_capabilities;
     DWORD exit_code = 0, descendant_pid = 0;
     ULONGLONG cancel_at = 0;
     while (!exited && GetTickCount64() - started < 12000) {
@@ -94,6 +105,9 @@ void verify_case(HWND window, const std::wstring& mode, std::uint64_t generation
                 stdout_seen = true;
                 if (event->text.find("初始化") != std::string::npos) fragmented_unicode_seen = true;
                 if (event->text.rfind("child_pid:", 0) == 0) descendant_pid = std::stoul(event->text.substr(10));
+                auto data = nlohmann::json::parse(event->text, nullptr, false);
+                auto declared = WorkerCapabilities::parse(data);
+                if (declared.recognized) declared_capabilities = std::move(declared);
             } else if (event->kind == BackendEvent::Kind::stderr_line) stderr_seen = true;
             else { exited = true; exit_code = event->exit_code; }
         }
@@ -114,7 +128,13 @@ void verify_case(HWND window, const std::wstring& mode, std::uint64_t generation
     if (mode == L"happy") {
         require(exit_code == 0 && stderr_seen && fragmented_unicode_seen,
             "normal/fragmented UTF-8/stdout/stderr handling failed");
-    } else if (mode == L"burst") require(exit_code == 0, "terminal event was lost during log burst");
+    } else if (mode == L"capabilities") require(exit_code == 0 && declared_capabilities.custom_whisper_pt,
+        "capability declaration was lost or not recognized");
+    else if (mode == L"capabilities-fail") require(exit_code == 9 && declared_capabilities.recognized,
+        "capability declaration followed by failure was not distinguished");
+    else if (mode == L"legacy-capabilities") require(exit_code != 0 && !declared_capabilities.custom_whisper_pt,
+        "legacy backend incorrectly enabled custom model paths");
+    else if (mode == L"burst") require(exit_code == 0, "terminal event was lost during log burst");
     else if (mode == L"cooperative") {
         require(sent && exit_code == 2 && GetTickCount64() - started < 3000, "cooperative cancel was slow or unsuccessful");
     } else if (mode == L"hang") require(killed && exit_code == ERROR_CANCELLED, "forced cancel failed");
@@ -149,6 +169,9 @@ int wmain(int count, wchar_t** args) {
         verify_case(window, L"hang", 4);
         verify_case(window, L"crash", 5);
         verify_case(window, L"burst", 6);
+        verify_case(window, L"capabilities", 7);
+        verify_case(window, L"capabilities-fail", 8);
+        verify_case(window, L"legacy-capabilities", 9);
         DestroyWindow(window);
         return 0;
     } catch (const std::exception& ex) {

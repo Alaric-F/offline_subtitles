@@ -63,6 +63,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: native-windows-prototype-evidence
-          path: artifacts/native-verification
+          path: |
+            artifacts/native-verification
+            build/native/native-layout-report.json
           if-no-files-found: ignore
           retention-days: 7

@@ -55,11 +55,18 @@ static fs::path settings_path() {
 
 Settings Settings::load(std::wstring& warning) {
     Settings result;
-    result.backend = (executable_directory() / L"subtitle-worker.exe").wstring();
-    fs::path bundled_model = executable_directory() / L"assets/models/whisper/base.pt";
-    if (fs::is_regular_file(bundled_model)) result.model = bundled_model.wstring();
+    fs::path root = executable_directory();
+    fs::path component = root / L"backends/whisper/subtitle-worker.exe";
+    fs::path legacy = root / L"subtitle-worker.exe";
+    result.backend = (fs::is_regular_file(component) || !fs::is_regular_file(legacy) ? component : legacy).wstring();
+    for (const auto& candidate : {root / L"models/whisper/base.pt",
+        fs::path(result.backend).parent_path() / L"assets/models/whisper/base.pt", root / L"assets/models/whisper/base.pt"}) {
+        if (fs::is_regular_file(candidate)) { result.model = candidate.wstring(); break; }
+    }
     try {
         fs::path path = settings_path();
+        fs::path user_model = path.parent_path() / L"models/whisper/base.pt";
+        if (result.model.empty() && fs::is_regular_file(user_model)) result.model = user_model.wstring();
         if (!fs::exists(path)) return result;
         std::ifstream stream(path, std::ios::binary);
         json data = json::parse(stream);

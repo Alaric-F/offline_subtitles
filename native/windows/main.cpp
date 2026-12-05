@@ -1,5 +1,6 @@
 #include "process_controller.h"
 #include "settings.h"
+#include "backend_protocol.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -18,10 +19,11 @@ using nlohmann::json;
 
 namespace {
 constexpr UINT_PTR TIMER_STATUS = 1, TIMER_SMOKE = 2;
+constexpr UINT WM_CHECK_COMPONENT = WM_APP + 13;
 enum ControlId {
     OPEN_MEDIA = 100, BACKEND_EDIT, OPEN_BACKEND, MODEL_EDIT, OPEN_MODEL, TRACK,
     REPROBE, LANGUAGE, DEVICE, MARKERS, OUTPUT_EDIT, OPEN_FOLDER, KEEP_WAV,
-    GENERATE, CANCEL, REVEAL
+    GENERATE, CANCEL, REVEAL, ADVANCED
 };
 
 std::wstring text(HWND control) {
@@ -161,15 +163,19 @@ private:
     HWND title{}, subtitle{}, media{}, media_button{}, backend{}, backend_button{},
         model{}, model_button{}, tracks{}, reprobe{}, language{}, device{}, markers{},
         output{}, output_button{}, keep_wav{}, note{}, generate{}, cancel{}, reveal{},
-        status{}, progress{}, log_view{};
+        status{}, progress{}, log_view{}, advanced{}, advanced_note{};
     std::vector<HWND> labels;
     HFONT font = nullptr, title_font = nullptr;
     int dpi = 96;
     bool initialized = false, probe_ok = false, probe_seen = false, done = false,
         cancelling = false, forced = false, close_after_cancel = false, diagnostic_logged = false;
-    enum class Kind { none, probe, worker } kind = Kind::none;
+    bool advanced_open = false, capabilities_checked = false, capabilities_seen = false,
+        pending_probe = false, pending_component = false;
+    WorkerCapabilities capabilities;
+    std::wstring capabilities_backend;
+    enum class Kind { none, capabilities, probe, worker } kind = Kind::none;
     std::uint64_t generation = 0;
-    ULONGLONG last_event = 0, cancel_deadline = 0;
+    ULONGLONG last_event = 0, cancel_deadline = 0, capability_deadline = 0;
     std::wstring phase = L"选择视频或音频文件", error_message;
     fs::path video, job_directory, result_directory;
     std::vector<AudioTrack> audio_tracks;
@@ -193,11 +199,14 @@ private:
         media = control(L"EDIT", L"将视频或音频拖入窗口，或选择本地文件", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
             0, WS_EX_CLIENTEDGE);
         media_button = control(L"BUTTON", L"选择文件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_MEDIA);
-        for (const auto* label : {L"推理程序", L"模型文件", L"音轨", L"原音语言", L"清理标记", L"输出位置"})
+        for (const auto* label : {L"语音组件", L"Whisper 模型", L"音轨", L"原音语言", L"清理标记", L"输出位置"})
             labels.push_back(control(L"STATIC", label, SS_LEFT | SS_CENTERIMAGE));
         backend = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, BACKEND_EDIT, WS_EX_CLIENTEDGE);
-        backend_button = control(L"BUTTON", L"选择后端…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_BACKEND);
+        backend_button = control(L"BUTTON", L"选择组件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_BACKEND);
+        advanced = control(L"BUTTON", L"高级设置", BS_PUSHBUTTON | WS_TABSTOP, ADVANCED);
+        advanced_note = control(L"STATIC", L"组件、模型和字幕分别保留。模型直接读取原文件，设置保存在本机用户目录。", SS_LEFT);
         model = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, MODEL_EDIT, WS_EX_CLIENTEDGE);
+        SendMessageW(model, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"选择已下载的官方 Whisper .pt 文件"));
         model_button = control(L"BUTTON", L"选择模型…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_MODEL);
         tracks = control(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, TRACK);
         reprobe = control(L"BUTTON", L"读取音轨", BS_PUSHBUTTON | WS_TABSTOP, REPROBE);
@@ -213,7 +222,7 @@ private:
         SendMessageW(output, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"留空时，在源文件旁创建独立任务目录"));
         output_button = control(L"BUTTON", L"选择目录…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_FOLDER);
         keep_wav = control(L"BUTTON", L"成功后保留 WAV（16 kHz / 单声道）", BS_AUTOCHECKBOX | WS_TABSTOP, KEEP_WAV);
-        note = control(L"STATIC", L"仅使用本地组件和模型。清理标记用英文分号分隔。失败或取消时保留任务日志和已提取音频。", SS_LEFT);
+        note = control(L"STATIC", L"原始 Whisper 模型直接读取，无需转换。全程离线运行。失败或取消时保留日志与已提取音频。", SS_LEFT);
         generate = control(L"BUTTON", L"生成字幕", BS_DEFPUSHBUTTON | WS_TABSTOP, GENERATE);
         cancel = control(L"BUTTON", L"取消任务", BS_PUSHBUTTON | WS_TABSTOP, CANCEL);
         reveal = control(L"BUTTON", L"打开输出目录", BS_PUSHBUTTON | WS_TABSTOP, REVEAL);
@@ -240,6 +249,7 @@ private:
         if (!warning.empty()) log(warning);
         SetTimer(window, TIMER_STATUS, 500, nullptr);
         if (!smoke_path.empty()) SetTimer(window, TIMER_SMOKE, 700, nullptr);
+        else PostMessageW(window, WM_CHECK_COMPONENT, 0, 0);
     }
 
     void set_fonts() {
@@ -264,7 +274,8 @@ private:
         auto move = [&](HWND item, int left, int top, int w, int h) { MoveWindow(item, left, top, w, h, TRUE); };
         int y = margin;
         move(title, margin, y, available, scale(36)); y += scale(40);
-        move(subtitle, margin, y, available, scale(24)); y += scale(34);
+        move(subtitle, margin, y, available - button - gap, scale(24));
+        move(advanced, width - margin - button, y - scale(4), button, row); y += scale(34);
         move(media, margin, y, available - button - gap, scale(54));
         move(media_button, width - margin - button, y + scale(10), button, row); y += scale(66);
         auto field_row = [&](size_t index, HWND field_handle, HWND button_handle) {
@@ -273,7 +284,11 @@ private:
             move(button_handle, width - margin - button, y, button, row);
             y += row + gap;
         };
-        field_row(0, backend, backend_button);
+        for (HWND item : {labels[0], backend, backend_button, advanced_note}) ShowWindow(item, advanced_open ? SW_SHOW : SW_HIDE);
+        if (advanced_open) {
+            field_row(0, backend, backend_button);
+            move(advanced_note, x, y, field, scale(35)); y += scale(40);
+        }
         field_row(1, model, model_button);
         field_row(2, tracks, reprobe);
         // Combo boxes need a taller native drop-down rectangle than edit controls.
@@ -344,15 +359,20 @@ private:
         for (HWND item : {media_button, backend, backend_button, model, model_button, tracks,
             reprobe, language, device, markers, output, output_button, keep_wav}) EnableWindow(item, idle);
         EnableWindow(reprobe, idle && !video.empty());
-        EnableWindow(generate, idle && probe_ok);
+        bool model_ready = idle && capabilities_checked && (!capabilities.recognized || capabilities.whisper_pt);
+        EnableWindow(model, model_ready);
+        EnableWindow(model_button, model_ready);
+        EnableWindow(media_button, idle || kind == Kind::capabilities);
+        EnableWindow(backend_button, idle || kind == Kind::capabilities);
+        EnableWindow(generate, model_ready && probe_ok);
         EnableWindow(cancel, !idle && !cancelling);
         EnableWindow(reveal, !result_directory.empty());
     }
 
-    bool validate_backend() {
+    bool validate_backend(bool quiet = false) {
         fs::path path(trim(text(backend)));
         if (path.empty() || !fs::is_regular_file(path)) {
-            MessageBoxW(window, L"找不到推理程序。请选择已安装的 subtitle-worker.exe。运行时不会自动下载组件。",
+            if (!quiet) MessageBoxW(window, L"找不到语音组件。请在高级设置中选择已安装的 subtitle-worker.exe。运行时不会自动下载组件。",
                 L"缺少离线组件", MB_OK | MB_ICONWARNING);
             return false;
         }
@@ -360,7 +380,7 @@ private:
     }
 
     void open_media(const fs::path& path) {
-        if (process.active()) return;
+        if (process.active() && kind != Kind::capabilities) return;
         if (!fs::is_regular_file(path)) {
             MessageBoxW(window, L"请选择可读取的本地视频或音频文件。", L"无法打开", MB_OK | MB_ICONWARNING);
             return;
@@ -369,11 +389,12 @@ private:
         SetWindowTextW(media, video.c_str());
         run_log.close();
         SetWindowTextW(log_view, L"");
+        if (process.active()) { pending_probe = true; return; }
         read_tracks();
     }
 
     bool launch(Kind type, const std::vector<std::wstring>& arguments) {
-        if (!validate_backend()) return false;
+        if (!validate_backend(type == Kind::capabilities)) return false;
         error_message.clear();
         done = false; cancelling = false; forced = false; diagnostic_logged = false;
         last_event = GetTickCount64();
@@ -393,8 +414,35 @@ private:
         return true;
     }
 
+    std::wstring current_component() const {
+        auto value = trim(text(backend));
+        return value.empty() ? L"" : fs::absolute(fs::path(value)).lexically_normal().wstring();
+    }
+
+    void check_component() {
+        if (process.active()) return;
+        capabilities = {};
+        capabilities_checked = false;
+        capabilities_seen = false;
+        pending_component = false;
+        capabilities_backend = current_component();
+        set_phase(L"检查语音组件…");
+        capability_deadline = GetTickCount64() + 15000;
+        if (!launch(Kind::capabilities, {L"--capabilities"})) {
+            advanced_open = true;
+            layout();
+            set_phase(L"未找到可用的语音组件，请在高级设置中选择");
+            refresh_controls();
+        }
+    }
+
     void read_tracks() {
         if (video.empty() || process.active()) return;
+        if (!capabilities_checked || capabilities_backend != current_component()) {
+            pending_probe = true;
+            check_component();
+            return;
+        }
         probe_ok = false; probe_seen = false;
         audio_tracks.clear();
         SendMessageW(tracks, CB_RESETCONTENT, 0, 0);
@@ -463,32 +511,49 @@ private:
 
     void start_job() {
         if (process.active() || !probe_ok || video.empty()) return;
+        if (!capabilities_checked || capabilities_backend != current_component()) {
+            check_component();
+            return;
+        }
         LRESULT index = SendMessageW(tracks, CB_GETCURSEL, 0, 0);
         if (index < 0 || static_cast<size_t>(index) >= audio_tracks.size()) return;
         Settings value = settings();
         if (!validate_backend()) return;
         fs::path model_path = fs::absolute(fs::path(value.model));
         if (value.model.empty() || !fs::is_regular_file(model_path)) {
-            MessageBoxW(window, L"请选择本地 Whisper .pt 权重，或受支持后端的 .json 模型描述文件。运行时不会自动下载模型。",
+            MessageBoxW(window, L"请选择已下载的官方 Whisper .pt 权重。运行时不会自动下载模型。",
                 L"缺少离线模型", MB_OK | MB_ICONWARNING);
             return;
         }
         std::string model_name = utf8(model_path.stem().wstring());
         std::wstring extension = model_path.extension().wstring();
         std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
-        const std::vector<std::string> legacy_models{"tiny", "base", "small", "medium", "large-v3"};
-        fs::path bundled_model = fs::absolute(fs::path(value.backend)).parent_path() /
-            L"assets/models/whisper" / (wide(model_name) + L".pt");
-        // Legacy workers silently ignore model_path/recognizer. Until capability negotiation
-        // is implemented, only submit an exact bundled path that legacy workers really load.
-        std::error_code equivalent_error;
-        bool same_model = fs::equivalent(model_path, bundled_model, equivalent_error);
-        if (extension != L".pt" || std::find(legacy_models.begin(), legacy_models.end(), model_name) == legacy_models.end() ||
-            equivalent_error || !same_model) {
-            MessageBoxW(window,
-                L"当前后端尚未声明支持自定义模型路径。此预览只允许选择该推理程序目录下 assets\\models\\whisper 中的官方模型。\n\n自定义 .pt 与 ONNX 描述文件需完成后端能力协商后启用，以免旧后端忽略选择并加载其他模型。原文件不会修改。",
-                L"后端尚未支持该模型", MB_OK | MB_ICONWARNING);
+        if (extension != L".pt") {
+            MessageBoxW(window, L"当前仅支持直接读取官方 Whisper .pt 权重。暂不支持 JSON 描述文件或其他模型格式。",
+                L"模型格式不支持", MB_OK | MB_ICONWARNING);
             return;
+        }
+        if (capabilities.recognized && !capabilities.whisper_pt) {
+            MessageBoxW(window, L"所选语音组件不支持官方 Whisper .pt 模型。请更换组件。",
+                L"组件与模型不兼容", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (!capabilities.supports_device(value.device)) {
+            MessageBoxW(window, L"所选语音组件不支持当前计算设备，请选择其他设备或组件。",
+                L"计算设备不支持", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (!capabilities.custom_whisper_pt) {
+            fs::path bundled_model = fs::absolute(fs::path(value.backend)).parent_path() /
+                L"assets/models/whisper" / (wide(model_name) + L".pt");
+            std::error_code equivalent_error;
+            bool same_model = fs::equivalent(model_path, bundled_model, equivalent_error);
+            if (!legacy_whisper_name(model_name) || equivalent_error || !same_model) {
+                MessageBoxW(window,
+                    L"此旧版语音组件只能读取随附模型。请选择该组件目录 assets\\models\\whisper 下的 .pt 文件，或在高级设置中选择支持自定义模型的新组件。\n\n原始模型文件不会修改。",
+                    L"该组件暂不支持自选模型", MB_OK | MB_ICONWARNING);
+                return;
+            }
         }
         json clean_markers = json::array();
         std::wstringstream marker_stream(value.markers);
@@ -500,6 +565,7 @@ private:
             {"track", audio_tracks[static_cast<size_t>(index)].index}, {"language", value.language},
             {"model", model_name},
             {"device", value.device}, {"markers", clean_markers}, {"keep_wav", value.keep_wav}};
+        add_model_selection(config, capabilities, model_name, utf8(model_path.wstring()));
         fs::path config_path = job_directory / L"job.json";
         {
             std::ofstream stream(config_path, std::ios::binary | std::ios::trunc);
@@ -532,6 +598,34 @@ private:
         last_event = GetTickCount64();
         if (event->kind == BackendEvent::Kind::exited) {
             process.finish();
+            if (kind == Kind::capabilities) {
+                bool accepted = !cancelling && event->exit_code == 0 && capabilities_seen &&
+                    capabilities.recognized && capabilities_backend == current_component();
+                if (!accepted) capabilities = {};
+                capabilities_checked = capabilities_backend == current_component();
+                set_progress(0);
+                if (accepted && capabilities.custom_whisper_pt) {
+                    log(L"语音组件已就绪，支持直接选择官方 Whisper .pt 文件。");
+                    set_phase(video.empty() ? L"选择视频或音频文件" : L"语音组件已就绪");
+                } else if (accepted && !capabilities.whisper_pt) {
+                    log(L"所选语音组件不支持 Whisper .pt，请在高级设置中更换组件。");
+                    set_phase(L"组件与 Whisper 模型不兼容");
+                } else {
+                    log(cancelling ? L"组件检查已结束。可重新选择语音组件。" : L"该语音组件使用兼容模式，仅支持其随附模型。");
+                    set_phase(L"可选择随附模型，或在高级设置中更换组件");
+                }
+                bool should_probe = pending_probe && (!cancelling || pending_component) &&
+                    (!capabilities.recognized || capabilities.whisper_pt);
+                bool should_check = pending_component || !capabilities_checked;
+                pending_probe = should_probe;
+                kind = Kind::none;
+                error_message.clear();
+                refresh_controls();
+                if (close_after_cancel) { DestroyWindow(window); return; }
+                if (should_check) check_component();
+                else if (should_probe) { pending_probe = false; read_tracks(); }
+                return;
+            }
             set_progress(done ? 100 : static_cast<int>(SendMessageW(progress, PBM_GETPOS, 0, 0)));
             if (cancelling) {
                 set_phase(forced ? L"任务已强制结束，音频与日志已保留" : L"任务已取消，音频与日志已保留");
@@ -558,12 +652,20 @@ private:
             return;
         }
         if (event->kind == BackendEvent::Kind::stderr_line) {
+            if (kind == Kind::capabilities) return;
             if (!event->text.empty()) log(wide(event->text));
             return;
         }
         json data = json::parse(event->text, nullptr, false);
         if (data.is_discarded() || !data.is_object()) { log(wide(event->text)); return; }
         std::string type = data.value("type", "");
+        if (kind == Kind::capabilities) {
+            if (type == "capabilities") {
+                capabilities = WorkerCapabilities::parse(data);
+                capabilities_seen = true;
+            }
+            return;
+        }
         if (type == "progress" && !cancelling) {
             std::wstring stage = wide(data.at("stage").get<std::string>());
             if (stage != phase) { log(stage); diagnostic_logged = false; }
@@ -592,7 +694,10 @@ private:
         drain_backend();
         if (!process.active()) return;
         ULONGLONG now = GetTickCount64();
-        if (cancelling && !forced && now >= cancel_deadline) {
+        if (kind == Kind::capabilities && !cancelling && now >= capability_deadline) {
+            log(L"语音组件检查超时，正在结束检查。仍可更换组件或使用兼容模式。");
+            cancel_job();
+        } else if (cancelling && !forced && now >= cancel_deadline) {
             process.terminate();
             forced = true;
             log(L"取消等待已超时，已结束任务进程组。");
@@ -618,10 +723,19 @@ private:
     }
 
     void command(int id, int notification) {
-        if (id == BACKEND_EDIT && notification == EN_CHANGE && initialized && !process.active()) {
+        if (id == BACKEND_EDIT && notification == EN_CHANGE && initialized) {
+            capabilities_checked = false;
+            capabilities = {};
             probe_ok = false;
-            set_phase(video.empty() ? L"选择视频或音频文件" : L"推理程序已更改，请重新读取音轨");
+            if (process.active() && kind == Kind::capabilities) {
+                pending_component = true;
+                cancel_job();
+            } else set_phase(L"语音组件已更改，离开输入框后检查组件");
             refresh_controls();
+            return;
+        }
+        if (id == BACKEND_EDIT && notification == EN_KILLFOCUS && initialized && !capabilities_checked && !process.active()) {
+            check_component();
             return;
         }
         if (id == TRACK && notification == CBN_SELCHANGE) { suggest_language(); return; }
@@ -633,20 +747,22 @@ private:
             break;
         }
         case OPEN_BACKEND: {
-            auto path = choose_file(window, L"选择离线推理程序", L"Windows 程序\0*.exe\0所有文件\0*.*\0\0");
+            auto path = choose_file(window, L"选择离线语音组件", L"Windows 程序\0*.exe\0所有文件\0*.*\0\0");
             if (!path.empty()) {
                 SetWindowTextW(backend, path.c_str());
                 if (trim(text(model)).empty()) {
                     fs::path bundled = fs::path(path).parent_path() / L"assets/models/whisper/base.pt";
                     if (fs::is_regular_file(bundled)) SetWindowTextW(model, bundled.c_str());
                 }
-                if (!video.empty()) read_tracks();
+                pending_probe = !video.empty();
+                if (!process.active()) check_component();
                 save_settings();
             }
             break;
         }
         case OPEN_MODEL: {
-            auto path = choose_file(window, L"选择离线识别模型", L"Whisper 权重或模型描述文件\0*.pt;*.json\0所有文件\0*.*\0\0");
+            if (!capabilities_checked) { check_component(); break; }
+            auto path = choose_file(window, L"选择官方 Whisper 模型", L"Whisper 原始权重 (*.pt)\0*.pt\0所有文件\0*.*\0\0");
             if (!path.empty()) { SetWindowTextW(model, path.c_str()); save_settings(); }
             break;
         }
@@ -658,6 +774,11 @@ private:
         case REPROBE: read_tracks(); break;
         case GENERATE: start_job(); break;
         case CANCEL: cancel_job(); break;
+        case ADVANCED:
+            advanced_open = !advanced_open;
+            SetWindowTextW(advanced, advanced_open ? L"收起高级设置" : L"高级设置");
+            layout();
+            break;
         case REVEAL:
             if (!result_directory.empty()) {
                 auto code = reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", result_directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
@@ -670,6 +791,7 @@ private:
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (message) {
         case WM_CREATE: create(); return 0;
+        case WM_CHECK_COMPONENT: check_component(); return 0;
         case WM_SIZE: layout(); return 0;
         case WM_GETMINMAXINFO: {
             auto info = reinterpret_cast<MINMAXINFO*>(lparam);

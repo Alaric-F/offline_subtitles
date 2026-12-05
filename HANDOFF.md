@@ -1,42 +1,45 @@
-# 接续开发与环境交接
+# 开发与交付交接
 
-## 用户要求（优先遵守）
+## 当前优先级
 
-- Windows 便携、自包含 GUI，运行时离线；官方 OpenAI Whisper。
-- 拖入视频后选择中英文音轨，只生成原文 SRT。**翻译和双语输出已取消，不要重新加入。**
-- 自定义标记清理、成功后保留 WAV 开关、进度、取消、错误日志；不能修改原视频。
-- 目标 GPU 为 RTX 3050 Ti Laptop 4 GB，未来可能 RTX 4070 Ti；默认多语言 base。
-- 必须区分源码测试、Windows EXE 构建、Windows 运行验证、GPU/断网实测。
-- **不得使用 GitHub 任何付费功能，不得启用付费额度。** 未核实免费 Actions 运行/产物存储额度和超额阻断前，不得重跑工作流。不要擅自公开仓库。
+1. 用户要先使用修复后的 Windows 程序：初始化修复、浅色界面、复用已有模型和运行库的小更新。
+2. 正式修复在 `main`。C++ 改造在 `develop`，不要把未验收的后端或架构替换混入紧急更新。
+3. 用户通过仓库 Releases 下载；聊天中只需通知发布版本和更新方法，不再重复贴下载链接。
 
-## 仓库和环境
+## 已确认的要求
 
-- 私有仓库：https://github.com/Alaric-F/offline_subtitles ，main 分支。
-- 初始应用提交：15b6116a31f55e3401b69202e53e0506514c3df8。
-- 用户新建的 Codex Cloud 配置名：offline_subtitles，关联此仓库 main。
-- 在原聊天中最后查到配置为 status=ready、runnable=false；原因未确定。当前聊天没有切换到该配置。
-- 已把源码提交到仓库；切换到其他环境时以远端 main 为准，不需要旧环境的 Python 虚拟环境。
-- 模型/运行库未提交 Git，需按 README 准备。此前 Linux 测试证据已提交 evidence/。
+- Windows 10/11 x64，本地离线处理，中文/英文原文 SRT，可靠取消、阶段日志和错误诊断。
+- 保留官方 Whisper 原始 `.pt`。用户允许评估预导出的 ONNX；更快、更轻且识别可靠后才能更换默认。当前候选未通过长音频验收。
+- C++ 主程序与推理后端独立；ASR、翻译接口分开，翻译本阶段只预留接口。
+- 程序、运行库和模型分别管理；更新只替换变化文件，保留模型、设置、输出和回退路径。
+- 使用用户真实音频验证最终 Windows 程序，不能把编译通过等同于软件问题已解决。GPU 无实机验证须明确标记。
+- 仓库已由用户公开。只使用标准免费 GitHub Actions；用户已确认免费额度及禁止付费超额，无需重复索要确认。
 
-## 已完成与未完成
+## 分支与工作目录
 
-- 源码 GUI、核心流程和测试已实现。
-- Linux CPU 的 12 项自动化测试、真实英文视频转录、GUI 完整流程通过。
-- GitHub Windows runner 已实际启动过一次，但因用户提出免费限制而主动取消。
-- 运行地址：https://github.com/Alaric-F/offline_subtitles/actions/runs/47498066081
-- 最终状态：cancelled；此 run 没有上传 artifacts。
-- **没有验证通过的 Windows EXE，也没有 GPU 或 Windows 断网验收。**
-- 账单读取 API 返回 HTTP 403，不能据此推断已消费金额为 0。
-- 工作流已移除 push 触发，只能 workflow_dispatch；free_usage_confirmed 默认 false，未确认时不调度构建 job。此参数不能替代 GitHub 账户的实际计费限制。
+- 主工作树：`/workspace/offline_subtitles`，`main`。
+- 改造工作树：`/workspace/offline_subtitles-develop`，`develop`。
+- 仓库：`Alaric-F/offline_subtitles`。
+- 现有发布版以 Python/Qt 为界面，官方 Whisper/PyTorch 为独立工作进程。C++ 原型在 `native/windows`，完成 Windows 编译、GUI 截图及进程协议测试，尚未替代正式界面。
 
-## 后续步骤
+## 初始化问题与修复
 
-1. 先确认账户有足够免费 Actions 额度、产物存储额度，并禁止超额付费。若无法确保，使用用户的 Windows 本机打包。
-2. 确认可完全免费后，使用标准 windows-2022 runner；禁止购买更大 runner 或启用收费。
-3. 运行工作流，按实际 Windows 日志修复构建问题。不得因脚本已写好就宣称 Windows 已验证。
-4. 工作流会校验固定 FFmpeg 9.1，打包 CUDA 版 PyTorch + base 模型，执行 EXE 自检、真实多音轨英文视频检查，最终生成 ZIP64 与 SHA-256。需另外核对大文件 artifact 存储是否在免费额度内。
-5. 用户目标机的 CUDA、显存峰值、断网、中文真实语音、高 DPI 和拖放另行验收。
+Windows 上，工作进程在后台线程阻塞读取 stdin 后导入 NumPy，可能发生 native DLL 初始化死锁。用户堆栈与 NumPy #24290 一致。`worker._cancel_input_lines()` 使用 PeekNamedPipe 非阻塞轮询，stdin 持续打开时也能初始化。
 
-## 开始新聊天时可粘贴
+Windows 回归 run `47535672038` 已验证冻结 EXE 初始化、短样片连续运行、取消和 worker 出站网络隔离。23 项 Windows 源码测试通过。用户完整音频验收另见本次 hotfix run 的实际结果。
 
-> 请读取仓库 HANDOFF.md 和 README.md，接续 Windows 离线字幕应用的开发与打包。只需要中英文原文转录，不需要翻译和双语。禁止使用任何 GitHub 付费功能；当前 Windows 构建已取消，核实免费额度及禁止超额付费之前不要重跑。不要将源码测试当成 Windows EXE 已验证。
+旧代码强制 `temperature=0`，关闭了官方遇到重复或低置信度输出时的温度回退。本次已去掉该覆盖，保留官方 `transcribe()` 的解码默认值。短暂测试过的 `condition_on_previous_text=False` 已撤回，不在最终修复中。不得将早期强制 temperature=0 的基准称为官方默认结果。
+
+## 小更新交付
+
+`hotfix-release.yml` 构建 CUDA 运行库兼容的 EXE，对已发布原版和诊断版两个基线生成 Windows MSDelta 差分。`apply_hotfix.cmd` 在旧程序目录替换两个 EXE；不复制或全量哈希运行库/模型。原 EXE 与事务记录保留，可用 `rollback_hotfix.cmd` 回退。
+
+验收包括两个基线的安装、实际转录、手动回退、重新安装，以及人为只读故障后的自动回退。最终用户完整音频还需 CPU 两次转录、取消、受控断网验证。发布前核对 workflow 结论与报告；未完成前不要宣称版本可下载。
+
+## 私有验证素材
+
+用户音频、字幕及完整日志在忽略的 `artifacts/` 目录中，禁止加入公开源码或公开构建附件。Windows 验证使用 AES-GCM 加密传输，密钥仅存未发布的验证草稿中。公开日志只保留数值指标。验证完成取回结果后清理临时密文分支和私有草稿，永远不要发布验证草稿。
+
+## 后续工作
+
+`develop` 首阶段接通 C++ 浅色主程序、能力协商、自选 `.pt`、无 Qt 的独立 Whisper 后端和组件布局。保留 `main` 作为可运行回退。ONNX 评估结论见 `docs/backend-evaluation.md`；不要继续使用有截断风险的固定分片原型作为默认。

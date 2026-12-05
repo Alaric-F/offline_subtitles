@@ -26,7 +26,7 @@
 
 Windows 上，工作进程在后台线程阻塞读取 stdin 后导入 NumPy，可能发生 native DLL 初始化死锁。用户堆栈与 NumPy #24290 一致。`worker._cancel_input_lines()` 使用 PeekNamedPipe 非阻塞轮询，stdin 持续打开时也能初始化。
 
-Windows 回归 run `47535672038` 已验证冻结 EXE 初始化、短样片连续运行、取消和 worker 出站网络隔离。23 项 Windows 源码测试通过。用户完整音频验收另见本次 hotfix run 的实际结果。
+Windows 回归 run `47535672038` 已验证冻结 EXE 初始化、短样片连续运行、取消和 worker 出站网络隔离。23 项 Windows 源码测试通过。最终 run `47540639852`（5ad3ae8）也已通过。用户完整音频 CPU 两次总耗时 297.078 / 384.375 秒，初始化约 1.3 秒，峰值工作集约 1.55 GiB；取消后 4.890 秒协作退出。具体边界见 `docs/windows-v0.1.1-validation.md`。
 
 旧代码强制 `temperature=0`，关闭了官方遇到重复或低置信度输出时的温度回退。本次已去掉该覆盖，保留官方 `transcribe()` 的解码默认值。短暂测试过的 `condition_on_previous_text=False` 已撤回，不在最终修复中。不得将早期强制 temperature=0 的基准称为官方默认结果。
 
@@ -34,7 +34,7 @@ Windows 回归 run `47535672038` 已验证冻结 EXE 初始化、短样片连续
 
 `hotfix-release.yml` 构建 CUDA 运行库兼容的 EXE，对已发布原版和诊断版两个基线生成 Windows MSDelta 差分。`apply_hotfix.cmd` 在旧程序目录替换两个 EXE；不复制或全量哈希运行库/模型。原 EXE 与事务记录保留，可用 `rollback_hotfix.cmd` 回退。
 
-验收包括两个基线的安装、实际转录、手动回退、重新安装，以及人为只读故障后的自动回退。最终用户完整音频还需 CPU 两次转录、取消、受控断网验证。发布前核对 workflow 结论与报告；未完成前不要宣称版本可下载。
+验收包括两个基线的安装、实际转录、手动回退、重新安装，以及人为只读故障后的自动回退。最终用户完整音频的 CPU 两次转录、取消、worker 出站网络阻断，以及两个基线的实际安装/回退均通过。v0.1.1 更新 ZIP 为 151,971 字节；不会复制整个软件目录。
 
 ## 私有验证素材
 

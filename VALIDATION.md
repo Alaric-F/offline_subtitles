@@ -1,12 +1,14 @@
-# 验证记录
+# 早期 Linux 源码验证记录
+
+这是早期源码测试的归档。当前发布版结果见 [v0.1.1 Windows 验证](docs/windows-v0.1.1-validation.md)。
 
 日期：2026-12-05（用户时区 Asia/Shanghai）。最终功能范围为中文/英文原文转录，不含翻译或双语输出。
 
-## 当前交付结论
+## 当次验证范围
 
 - **源码实现：已有可运行版本。**
 - **Linux CPU 验证：下列项目通过。**
-- **Windows EXE 构建：未执行，没有可交付的 Windows EXE。**
+- **当次未执行 Windows EXE 构建。**
 - **Windows 干净环境 / 断网 / NVIDIA GPU 验收：未执行。**
 
 Windows 构建脚本和 CI 配置的存在，不代表构建或验收已经成功。
@@ -39,7 +41,7 @@ Windows 构建脚本和 CI 配置的存在，不代表构建或验收已经成�
 1. 在 Windows x64 上实际运行 `scripts/build_windows.ps1`，修复任何平台特定构建问题。
 2. 检查产物中 Python、Qt 插件、PyTorch/CUDA DLL、FFmpeg、Whisper 权重与许可证是否齐全；保留生成的 Windows 报告。
 3. 没有开发工具的干净 Windows 环境直接启动，断开网络后转录真实中文及英文素材。
-4. RTX 3050 Ti Laptop 4 GB 的 CUDA 可用性、显存峰值、速度、OOM 恢复提示；未来 RTX 4070 Ti 单独验收。
+4. 兼容 NVIDIA 显卡上的 CUDA 可用性、显存峰值、速度及显存不足恢复提示。
 5. Windows 文件拖放、高 DPI、任务取消后的进程树清理、只读目录及实际缺失 DLL 行为。
 6. 真实中文语音识别质量、长视频、复杂噪声和多音轨内容的人工作品级检查。
 

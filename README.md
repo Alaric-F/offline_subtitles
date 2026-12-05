@@ -83,6 +83,8 @@ Whisper 的准确率、断句和静音误识别与素材有关；清理标记不
 
 字幕整体或局部提前的排查、集成候选中的 PTS 修复，以及完整 `small` / 词对齐实测，见 [时间轴验证记录](docs/timeline-validation.md)。目前缺少原 MKV 和人工时间真值，尚未确认症状完全解决；软件默认模型调用与解码参数保持不变。
 
+Qwen3-ASR、SenseVoice、Paraformer、Parakeet 等候选的官方能力、时间戳路径与部署成本核对，见 [模型选型调查](docs/asr-selection.md)。目前未切换默认后端；候选模型尚需本项目实际音频与最终 Windows 程序验收。
+
 ## 真正的便携包
 
 采用 PyInstaller **onedir 文件夹分发**：

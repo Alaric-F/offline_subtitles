@@ -36,7 +36,7 @@ Qwen3-ForcedAligner 根据已有文字定位音频，不能纠正所有识别文
 |---|---:|
 | sherpa-onnx Windows x64 MT Release no-TTS 运行库包 | 30,850,705 |
 | SenseVoice 五语种 INT8 模型包 | 163,002,883 |
-| SenseVoice 五语种另一完整模型归档 | 1,047,870,769 |
+| SenseVoice 五语种标准发布归档 | 1,047,870,769 |
 | Parakeet v2 INT8 模型包 | 482,440,461 |
 | Parakeet v3 INT8 模型包 | 487,211,443 |
 | 旧英语 Moonshine Tiny quantized 模型包 | 29,858,559 |

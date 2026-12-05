@@ -3,7 +3,7 @@
 ## 当前优先级
 
 1. `v0.1.1` 已公开发布并复核公开下载 SHA-256：初始化修复、浅色界面、151,971 字节的小更新。正式版保持可运行及回退路径。
-2. `main` 源码以 C++/Win32 主界面和独立官方 Whisper 后端推进，已发布的 v0.1.1 Qt 修复版保留回退路径。基础 Windows GUI 实际任务验收仍待完成；功能与 UX 后续通过独立 PR 推进。
+2. C++/Win32 与独立官方 Whisper 基础已通过 PR #1 合入 `main`（`a6a3350`），已发布的 v0.1.1 Qt 修复版保留回退路径。基础 Windows GUI 短样片、完整材料和取消验收通过；新增功能与 UX 仍通过独立 PR 验收。
 3. 用户通过仓库 Releases 下载；聊天中只需通知发布版本和更新方法，不再重复贴下载链接。
 
 ## 已确认的要求
@@ -18,10 +18,10 @@
 ## 分支与工作目录
 
 - 主工作树：`/workspace/offline_subtitles`，`main`。
-- 基础集成工作树：`/workspace/offline_subtitles-native-base`，`integrate/native-main`，用于原生主线合入与验收。
+- 基础集成工作树：`/workspace/offline_subtitles-native-base`，`integrate/native-main`，已通过 PR #1 合入主线，保留基础验收记录。
 - 功能与 UX 工作树：`/workspace/offline_subtitles-develop`，`feature/native-ux`，独立 PR 交付。
 - 仓库：`Alaric-F/offline_subtitles`。
-- v0.1.1 发布版以 Python/Qt 为界面，官方 Whisper/PyTorch 为独立工作进程。主线源码的 C++/Win32 界面位于 `native/windows`，组件构建与协议见 [NATIVE_DEVELOP.md](NATIVE_DEVELOP.md)；已完成的编译、截图和协议检查不能替代尚未完成的基础 GUI 实际任务验收。
+- v0.1.1 发布版以 Python/Qt 为界面，官方 Whisper/PyTorch 为独立工作进程。主线源码的 C++/Win32 界面位于 `native/windows`，组件构建与协议见 [NATIVE_DEVELOP.md](NATIVE_DEVELOP.md)。基础真实 GUI 任务已通过，新增 UX 行为不能沿用基础结果宣称已验收。
 
 ## 初始化问题与修复
 
@@ -43,10 +43,14 @@ Windows 回归 run `47535672038` 已验证冻结 EXE 初始化、短样片连续
 
 ## 时间轴排查状态
 
-已用真实 FFmpeg 合成媒体确认旧提取流程会丢失选中音轨相对容器的前导时间差或内部空隙。集成候选使用显式共同播放零点和时间戳补齐，回归覆盖多音轨、非零/负容器起点、AAC 编码延迟及长时重采样；最终 Windows GUI 验收仍待完成。
+已用真实 FFmpeg 合成媒体确认旧提取流程会丢失选中音轨相对容器的前导时间差或内部空隙。已合入主线的基础使用显式共同播放零点和时间戳补齐，Windows 回归覆盖多音轨、非零/负容器起点、AAC 编码延迟及长时重采样，基础真实 GUI 任务已通过。
 
 完整 23 分 43 秒材料的 Linux CPU4 对照：官方 `small` 默认推理 476.5 秒，`base` 加词对齐 242.0 秒。两者仍存在局部时间差，词对齐也有重叠与零时长边界，不能视为人工真值。原 MKV 缺失，尚无人工时间锚点，不能确认用户症状完全解决。软件默认解码未改，未默认切换模型或启用词对齐。算法、数字和限制见 [时间轴验证记录](docs/timeline-validation.md)。
 
+## 原生基础 Windows 验收
+
+`7edafc6` 的公开 CI `47552416645` 通过：Linux 69 项通过/1 项跳过，Windows 源码 30 项通过，CTest 3/3，真实 GUI 完成短样片重复生成和取消。同一基础产品完成 23 分 43 秒材料的 GUI CPU 任务，256.531 秒、峰值工作进程内存 1,426,751,488 字节，取消退出 4.296 秒；输入和模型保持不变，防火墙验证后恢复。495 条字幕的时长、重叠和范围检查通过，101 处相邻同文本计数不是误识别率，仍需人工校对。详见 [基础验收记录](docs/windows-native-foundation-validation.md)。
+
 ## 后续工作
 
-原生基础已接通 C++ 浅色主程序、能力协商、自选 `.pt`、无 Qt 的独立 Whisper 后端和组件布局。`f19bb18` 的 Windows 组件 run `47540716058` 通过；`cd23a67` 增加输入区滚动、固定任务操作区和 18 组 DPI 布局检查，其 Windows run `47542913248` 已通过。18 组模拟 DPI/窗口几何检查通过；主程序 ZIP 285,527 字节，CPU 后端 287,099,609 字节，模型 133,215,581 字节。基础改造从 `25f4a54` 整理至 `integrate/native-main`，功能与 UX 留在 `feature/native-ux` 独立推进。完整 GUI 任务交互、长音频在新界面中的验收，以及 GPU 和干净设备仍需继续。保留已发布的 v0.1.1 Qt 版本作为可运行回退。ONNX 评估结论见 `docs/backend-evaluation.md`；不要继续使用有截断风险的固定分片原型作为默认。
+原生基础已接通 C++ 浅色主程序、能力协商、自选 `.pt`、无 Qt 的独立 Whisper 后端和组件布局，并完成基础真实 GUI 短样片、完整材料和取消验收。已验收 CPU 组件 ZIP 为 app 286,211 字节、后端 287,099,046 字节、模型 133,215,581 字节。`feature/native-ux` 已合并基础主线至 `6466d03`，输出文件名、日志/缓存、授权和 ETA 等新行为仍需新的 Windows 验收。GPU 和干净设备检查继续保留未完成标记。保留已发布的 v0.1.1 Qt 版本作为可运行回退。ONNX 评估结论见 `docs/backend-evaluation.md`；不要继续使用有截断风险的固定分片原型作为默认。

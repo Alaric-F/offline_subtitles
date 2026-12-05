@@ -81,6 +81,17 @@ std::wstring dacl(const fs::path& path) {
     return result;
 }
 
+void require_same_dacl(const fs::path& path, const std::wstring& before, const char* message) {
+    const auto after = dacl(path);
+    if (after != before) {
+        // Disposable test-fixture ACLs only: retain strict equality while making
+        // ACE changes, ordering and descriptor control flags visible in CTest.
+        std::cerr << message << "\nbefore SDDL: " << utf8(before)
+                  << "\nafter SDDL:  " << utf8(after) << '\n';
+        throw std::runtime_error(message);
+    }
+}
+
 bool user_modify(const fs::path& path, const std::wstring& sid_text, BYTE required_flags) {
     PSID sid = nullptr;
     require(ConvertStringSidToSidW(sid_text.c_str(), &sid) != FALSE, "could not parse test user SID");
@@ -277,13 +288,13 @@ void test_acl_scope() {
     require(blocked == ERROR_SHARING_VIOLATION &&
         !is_storage_permission_error(std::error_code(blocked, std::system_category())),
         "exclusive target sharing conflict was mistaken for a permission error");
-    require(dacl(existing) == existing_before, "failed exclusive open changed an existing child ACL");
+    require_same_dacl(existing, existing_before, "failed exclusive open changed an existing child ACL");
     const DWORD result = prepare_data_directories_for_user(sid);
     require(result == ERROR_SUCCESS, "limited logs/cache ACL helper failed in writable test-executable directory");
     require(fs::is_directory(logs) && fs::is_directory(cache), "helper did not prepare actual-executable data directories");
     require(dacl(root) == root_before && dacl(exe) == exe_before, "helper changed executable or its parent ACL");
     require(dacl(app_data_directory()) == isolated_before, "helper incorrectly used the environment override");
-    require(dacl(existing) == existing_before, "helper propagated ACL changes to an existing child");
+    require_same_dacl(existing, existing_before, "helper propagated ACL changes to an existing child");
     const BYTE inherit_flags = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
     require(user_modify(logs, sid, inherit_flags) && user_modify(cache, sid, inherit_flags),
         "helper omitted inheritable user Modify rights");
@@ -292,8 +303,8 @@ void test_acl_scope() {
     require(user_modify(future, sid, INHERITED_ACE), "new child did not inherit user Modify rights");
     const auto future_before = dacl(future);
     require(prepare_data_directories_for_user(sid) == ERROR_SUCCESS, "repeat helper call failed");
-    require(dacl(existing) == existing_before, "helper propagated ACL changes to an existing child");
-    require(dacl(future) == future_before, "repeat helper changed a child created after the first grant");
+    require_same_dacl(existing, existing_before, "helper propagated ACL changes to an existing child");
+    require_same_dacl(future, future_before, "repeat helper changed a child created after the first grant");
     require(DeleteFileW(existing.c_str()) != FALSE, "could not remove helper scope sentinel");
     require(DeleteFileW(future.c_str()) != FALSE, "could not remove future-inheritance sentinel");
     require(RemoveDirectoryW(logs.c_str()) && RemoveDirectoryW(cache.c_str()), "could not remove empty helper test directories");

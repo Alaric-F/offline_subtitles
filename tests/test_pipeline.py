@@ -1,6 +1,7 @@
 """Real FFmpeg, deterministic fake ASR; not a model accuracy test."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,9 +68,10 @@ def test_pipeline_real_track_extraction_and_preserves_input(media, monkeypatch):
     config, out = config_for(tmp, video)
     worker.run_job(config)
     assert not (out / 'audio.wav').exists()
-    text = (out / 'subtitles.zh.srt').read_text(encoding='utf-8-sig')
+    text = (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')
     assert text == '1\n00:00:00,400 --> 00:00:01,000\n你好\n'
     assert events[-1]['type'] == 'done'
+    assert events[-1]['output'] == str(out / (video.stem + '.srt'))
     assert hashlib.sha256(video.read_bytes()).digest() == original
 
 
@@ -78,8 +80,9 @@ def test_keep_wav(media, monkeypatch):
     monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, '你好')])
     config, out = config_for(tmp, video, keep_wav=True)
     worker.run_job(config)
-    assert (out / 'audio.wav').exists()
-    assert '你好' in (out / 'subtitles.zh.srt').read_text(encoding='utf-8-sig')
+    assert (out / (video.stem + '.wav')).exists()
+    assert not (out / 'audio.wav').exists()
+    assert '你好' in (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')
 
 
 def test_custom_model_path_uses_selected_backend_and_original_output_pipeline(media, monkeypatch):
@@ -100,7 +103,7 @@ def test_custom_model_path_uses_selected_backend_and_original_output_pipeline(me
     monkeypatch.setattr(worker, 'get_recognizer', lambda name: backend if name == 'whisper' else None)
     worker.run_job(config)
     assert calls == [(model, 'zh', 'cpu')]
-    assert 'custom model speech' in (out / 'subtitles.zh.srt').read_text(encoding='utf-8-sig')
+    assert 'custom model speech' in (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')
     assert not (out / 'audio.wav').exists()
 
 
@@ -130,3 +133,184 @@ def test_empty_speech_does_not_report_success(media, monkeypatch):
         worker.run_job(config)
     assert not list(out.glob('*.srt'))
     assert (out / 'audio.wav').exists()
+
+
+def test_separate_work_logs_default_markers_and_kept_wav_collision(media, monkeypatch):
+    tmp, video = media
+    work, logs = tmp / 'cache', tmp / 'logs'
+    work.mkdir()
+    logs.mkdir()
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, '[MUSIC] >> 你好')])
+    events = []
+    monkeypatch.setattr(worker, 'emit', lambda kind, **data: events.append(dict(type=kind, **data)))
+    config, out = config_for(tmp, video, output_name='自定名字.srt', work_dir=str(work),
+                             log_dir=str(logs), keep_wav=True)
+    config.pop('markers')
+    existing = out / '自定名字.wav'
+    existing.write_bytes(b'user audio')
+    worker.run_job(config)
+    assert (out / '自定名字.srt').read_text(encoding='utf-8-sig').endswith('你好\n')
+    assert existing.read_bytes() == b'user audio'
+    kept = out / '自定名字 (2).wav'
+    assert kept.read_bytes().startswith(b'RIFF')
+    assert events[-1]['kept_wav'] == str(kept)
+    assert not list(work.iterdir())
+    assert (logs / 'ffmpeg.log').is_file()
+    assert not (out / 'ffmpeg.log').exists()
+
+
+def test_output_directory_defaults_to_input_parent_and_explicit_markers_remain(media, monkeypatch):
+    tmp, video = media
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, '[MUSIC] speech')])
+    config, work = config_for(tmp, video, markers=[])
+    config.pop('output_dir')
+    config['work_dir'] = config['log_dir'] = str(work)
+    worker.run_job(config)
+    assert '[MUSIC] speech' in video.with_suffix('.srt').read_text(encoding='utf-8-sig')
+    assert not list(work.glob('*.wav'))
+
+
+def test_existing_subtitle_requires_explicit_overwrite_before_extraction(media, monkeypatch):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt')
+    target = out / 'chosen.srt'
+    target.write_bytes(b'existing subtitle')
+    monkeypatch.setattr(worker, 'recognize', lambda *a: pytest.fail('ASR must not run'))
+    with pytest.raises(FileExistsError, match='确认覆盖'):
+        worker.run_job(config)
+    assert target.read_bytes() == b'existing subtitle'
+    assert not list(out.glob('*.wav'))
+    assert not (out / 'ffmpeg.log').exists()
+    config['overwrite'] = 'false'
+    with pytest.raises(ValueError, match='布尔'):
+        worker.run_job(config)
+
+
+def test_explicit_overwrite_replaces_only_complete_subtitle(media, monkeypatch):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=True)
+    target = out / 'chosen.srt'
+    target.write_bytes(b'old subtitle')
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, 'new subtitle')])
+    write_srt = worker.write_srt
+
+    def staged_write(path, content):
+        assert target.read_bytes() == b'old subtitle'
+        write_srt(path, content)
+        assert target.read_bytes() == b'old subtitle'
+
+    monkeypatch.setattr(worker, 'write_srt', staged_write)
+    worker.run_job(config)
+    assert 'new subtitle' in target.read_text(encoding='utf-8-sig')
+    assert not list(out.glob('.subtitle-*'))
+
+
+@pytest.mark.parametrize('overwrite', [False, True])
+def test_external_subtitle_change_during_asr_is_never_overwritten(media, monkeypatch, overwrite):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=overwrite)
+    target = out / 'chosen.srt'
+    if overwrite:
+        target.write_bytes(b'old contents')
+        original_stat = target.stat()
+
+    def recognize(*args):
+        target.write_bytes(b'new contents')  # Same length and mtime to exercise the hash guard.
+        if overwrite:
+            os.utime(target, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        return [Segment(0, 1, 'ASR contents')]
+
+    monkeypatch.setattr(worker, 'recognize', recognize)
+    with pytest.raises(FileExistsError, match='发生变化'):
+        worker.run_job(config)
+    assert target.read_bytes() == b'new contents'
+    assert (out / 'audio.wav').is_file()
+    assert (out / 'ffmpeg.log').is_file()
+    assert not list(out.glob('.subtitle-*'))
+
+
+def test_cancel_after_staging_preserves_existing_subtitle_cache_and_log(media, monkeypatch):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=True)
+    target = out / 'chosen.srt'
+    target.write_bytes(b'original subtitle')
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, 'new subtitle')])
+    write_srt = worker.write_srt
+
+    def cancel_after_write(path, content):
+        write_srt(path, content)
+        worker.CANCELLED.set()
+
+    monkeypatch.setattr(worker, 'write_srt', cancel_after_write)
+    with pytest.raises(worker.Cancelled):
+        worker.run_job(config)
+    assert target.read_bytes() == b'original subtitle'
+    assert (out / 'audio.wav').is_file()
+    assert (out / 'ffmpeg.log').is_file()
+    assert not list(out.glob('.subtitle-*'))
+
+
+def test_output_cannot_replace_original_input_even_with_overwrite(media):
+    tmp, video = media
+    renamed = video.with_suffix('.srt')
+    video.rename(renamed)
+    original = renamed.read_bytes()
+    config, _ = config_for(tmp, renamed, output_dir=str(tmp), overwrite=True)
+    with pytest.raises(ValueError, match='原始输入'):
+        worker.run_job(config)
+    assert renamed.read_bytes() == original
+
+
+def test_kept_wav_never_replaces_original_audio_input(media, monkeypatch):
+    tmp, video = media
+    audio = tmp / 'audio.wav'
+    subprocess.run([str(worker.executable('ffmpeg')), '-v', 'error', '-i', str(video),
+                    '-map', '0:2', '-c:a', 'pcm_s16le', str(audio)], check=True)
+    original = audio.read_bytes()
+    config, work = config_for(tmp, audio, output_dir=str(tmp), track=0, keep_wav=True)
+    config['work_dir'] = config['log_dir'] = str(work)
+    events = []
+    monkeypatch.setattr(worker, 'emit', lambda kind, **data: events.append(dict(type=kind, **data)))
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, 'speech')])
+    worker.run_job(config)
+    assert audio.read_bytes() == original
+    assert events[-1]['kept_wav'] == str(tmp / 'audio (2).wav')
+    assert (tmp / 'audio (2).wav').read_bytes().startswith(b'RIFF')
+    assert not list(work.glob('*.wav'))
+
+
+def test_separate_failure_retains_working_audio_and_logs(media, monkeypatch):
+    tmp, video = media
+    work, logs = tmp / 'cache', tmp / 'logs'
+    work.mkdir()
+    logs.mkdir()
+    config, out = config_for(tmp, video, work_dir=str(work), log_dir=str(logs))
+
+    def fail(*args):
+        raise RuntimeError('ASR failed')
+
+    monkeypatch.setattr(worker, 'recognize', fail)
+    with pytest.raises(RuntimeError, match='ASR failed'):
+        worker.run_job(config)
+    assert (work / 'audio.wav').read_bytes().startswith(b'RIFF')
+    assert (logs / 'ffmpeg.log').is_file()
+    assert not list(out.iterdir())
+
+
+def test_failed_atomic_replace_preserves_original_subtitle_and_cache(media, monkeypatch):
+    tmp, video = media
+    config, out = config_for(tmp, video, output_name='chosen.srt', overwrite=True)
+    target = out / 'chosen.srt'
+    target.write_bytes(b'original subtitle')
+    monkeypatch.setattr(worker, 'recognize', lambda *a: [Segment(0, 1, 'new subtitle')])
+
+    def locked(*args):
+        raise PermissionError('target is open')
+
+    monkeypatch.setattr(worker.os, 'replace', locked)
+    with pytest.raises(PermissionError, match='target is open'):
+        worker.run_job(config)
+    assert target.read_bytes() == b'original subtitle'
+    assert (out / 'audio.wav').is_file()
+    assert (out / 'ffmpeg.log').is_file()
+    assert not list(out.glob('.subtitle-*'))

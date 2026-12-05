@@ -1,6 +1,7 @@
 from pathlib import Path
 import pytest
-from subtitle_app.core import Segment, clean_text, extract_command, parse_probe, render_srt, timestamp, write_srt
+from subtitle_app.core import (Segment, clean_text, extract_command, parse_probe, publish_new_file,
+                               render_srt, timestamp, validate_output_name, write_srt)
 
 
 def test_literal_markers_case_and_whitespace():
@@ -45,3 +46,31 @@ def test_probe_preserves_absolute_index_and_missing_metadata():
     command = extract_command(Path('ffmpeg.exe'), Path('name with 中文.mp4'), 5, Path('audio.wav'))
     assert command[command.index('-map') + 1] == '0:5'
     assert '-n' in command and '-y' not in command
+
+
+@pytest.mark.parametrize('name', ['', '.', '..', '../escape.srt', r'..\escape.srt',
+                                  r'C:\escape.srt', 'bad:stream.srt', 'bad?.srt', 'bad\x00.srt',
+                                  'bad\n.srt', 'CON.srt', 'con.extra.srt', 'LPT1.srt',
+                                  'COM¹.srt', 'NUL .srt', 'trailing.srt ', 'trailing.srt.',
+                                  'video.mp4', 'a' * 252 + '.srt'])
+def test_output_name_rejects_windows_unsafe_names(name):
+    with pytest.raises(ValueError, match='output_name'):
+        validate_output_name(name)
+
+
+def test_output_name_accepts_unicode_spaces_and_srt_case():
+    assert validate_output_name('视频 final.SRT') == '视频 final.SRT'
+
+
+def test_complete_file_publication_never_replaces_existing_bytes(tmp_path):
+    pending, output = tmp_path / 'pending', tmp_path / 'subtitle.srt'
+    pending.write_bytes(b'complete new subtitle')
+    output.write_bytes(b'old subtitle')
+    with pytest.raises(FileExistsError):
+        publish_new_file(pending, output)
+    assert output.read_bytes() == b'old subtitle'
+    assert pending.read_bytes() == b'complete new subtitle'
+    output.unlink()
+    publish_new_file(pending, output)
+    assert output.read_bytes() == b'complete new subtitle'
+    assert not pending.exists()

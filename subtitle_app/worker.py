@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,8 +15,9 @@ import traceback
 import wave
 
 from .backends import Recognizer, get_recognizer
-from .core import (Segment, asset_root, clean_text, executable, extract_command,
-                   parse_probe, read_json, render_srt, subprocess_flags, write_srt)
+from .core import (DEFAULT_MARKERS, Segment, asset_root, clean_text, executable, extract_command,
+                   numbered_path, parse_probe, publish_new_file, read_json, render_srt,
+                   subprocess_flags, validate_output_name, write_srt)
 
 CANCELLED = threading.Event()
 CHILD_LOCK = threading.Lock()
@@ -111,7 +114,15 @@ def probe(video: Path) -> dict:
 
 def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path) -> None:
     global CHILD
-    with (log_dir / "ffmpeg.log").open("w", encoding="utf-8") as error_log:
+    number = 1
+    while True:
+        log_path = numbered_path(log_dir / "ffmpeg.log", number)
+        try:
+            error_log = log_path.open("x", encoding="utf-8")
+            break
+        except FileExistsError:
+            number += 1
+    with error_log:
         with CHILD_LOCK:
             check_cancel()
             CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav),
@@ -130,7 +141,7 @@ def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir:
             code = process.wait()
             check_cancel()
             if code:
-                raise RuntimeError(f"FFmpeg 提取失败（{code}），详情见 ffmpeg.log")
+                raise RuntimeError(f"FFmpeg 提取失败（{code}），详情见 {log_path}")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -168,9 +179,56 @@ def recognize(wav: Path, model_name: str | Path, language: str, requested_device
     return recognizer(wav, model_path, language, requested_device, progress, check_cancel)
 
 
+def output_snapshot(path: Path) -> tuple | None:
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"字幕输出目标必须是普通文件，不能是目录或链接：{path}")
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    after = path.lstat()
+    identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+    if identity(before) != identity(after):
+        raise FileExistsError(f"字幕输出目标正在被修改，请重试：{path}")
+    return (*identity(after), digest)
+
+
+def retain_wav(wav: Path, output: Path, staging: Path) -> Path:
+    desired = output.with_suffix(".wav")
+    if wav == desired:
+        return wav
+    pending = staging / "audio.wav"
+    shutil.copyfile(wav, pending)
+    number = 1
+    while True:
+        check_cancel()
+        candidate = numbered_path(desired, number)
+        try:
+            publish_new_file(pending, candidate)
+            return candidate
+        except FileExistsError:
+            number += 1
+
+
 def run_job(config: dict) -> None:
     video = Path(config["video"]).resolve(strict=True)
-    out = Path(config["output_dir"]).resolve(strict=True)
+    out = Path(config.get("output_dir", video.parent)).resolve(strict=True)
+    work = Path(config.get("work_dir", out)).resolve(strict=True)
+    logs = Path(config.get("log_dir", out)).resolve(strict=True)
+    for directory in (out, work, logs):
+        if not directory.is_dir():
+            raise NotADirectoryError(f"输出、工作和日志路径必须是目录：{directory}")
+    output = out / validate_output_name(config.get("output_name", video.stem + ".srt"))
+    overwrite = config.get("overwrite", False)
+    if not isinstance(overwrite, bool):
+        raise ValueError("overwrite 必须是布尔值。")
+    if output.exists() and output.samefile(video):
+        raise ValueError("字幕输出不能替换原始输入文件。")
+    if not overwrite and (output.exists() or output.is_symlink()):
+        raise FileExistsError(f"字幕已存在，请确认覆盖或更改文件名：{output}")
+    original_output = output_snapshot(output)
     language = config["language"]
     if language not in {"en", "zh"}:
         raise ValueError("不支持的语言或任务")
@@ -184,30 +242,45 @@ def run_job(config: dict) -> None:
     track = int(config["track"])
     if track not in {t.index for t in tracks}:
         raise ValueError("所选音轨已不存在，请重新读取视频")
-    wav = out / "audio.wav"
-    extract(video, track, wav, duration, out)
+    number = 1
+    wav = work / "audio.wav"
+    while wav.exists() or wav.is_symlink():
+        number += 1
+        wav = numbered_path(work / "audio.wav", number)
+    extract(video, track, wav, duration, logs)
     emit("progress", stage="音轨提取完成", percent=14)
     segments = recognize(wav, model_path, language, config["device"], backend)
-    cleaned = [Segment(s.start, s.end, clean_text(s.text, config["markers"])) for s in segments]
+    markers = config.get("markers", DEFAULT_MARKERS)
+    cleaned = [Segment(s.start, s.end, clean_text(s.text, markers)) for s in segments]
     cleaned = [s for s in cleaned if s.text and s.end > s.start]
     if not cleaned:
         raise RuntimeError("未识别到可用语音（或内容全部被清理）。没有生成空字幕。")
     check_cancel()
     emit("progress", stage="整理并保存字幕", percent=98)
-    output = out / f"subtitles.{language}.srt"
-    pending = out / "subtitles.pending"
-    write_srt(pending, render_srt(cleaned))
-    check_cancel()
-    if output.exists():
-        raise FileExistsError(output)
-    pending.rename(output)
+    kept_wav = None
+    with tempfile.TemporaryDirectory(prefix=".subtitle-", dir=out) as temporary:
+        staging = Path(temporary)
+        pending = staging / "subtitle.srt"
+        write_srt(pending, render_srt(cleaned))
+        check_cancel()
+        if config.get("keep_wav", False):
+            kept_wav = retain_wav(wav, output, staging)
+        check_cancel()
+        if output_snapshot(output) != original_output:
+            raise FileExistsError(f"字幕输出目标在任务期间发生变化，未覆盖：{output}")
+        check_cancel()
+        if overwrite and original_output is not None:
+            os.replace(pending, output)
+        else:
+            publish_new_file(pending, output)
     warnings = []
-    if not config["keep_wav"]:
+    if wav != kept_wav:
         try:
             wav.unlink()
         except OSError as exc:
             warnings.append(f"字幕已生成，但 WAV 清理失败：{exc}")
-    emit("done", output=str(output), segments=len(cleaned), warnings=warnings)
+    emit("done", output=str(output), kept_wav=str(kept_wav) if kept_wav else None,
+         segments=len(cleaned), warnings=warnings)
 
 
 def self_check(deep: bool = False) -> None:
@@ -248,7 +321,7 @@ def cli(args: list[str]) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     if args and args[0] == "--capabilities":
         emit("capabilities", protocol_version=1, recognizers=["whisper"], model_formats=["pt"],
-             supports_model_path=True, device_requests=["auto", "cpu", "cuda"])
+             supports_model_path=True, supports_output_options=True, device_requests=["auto", "cpu", "cuda"])
         return 0
     if sys.platform != "win32":
         try:

@@ -68,3 +68,20 @@ packages 目录提供 app、所选后端和模型的独立 ZIP、SHA-256 及 nat
 源码模式可以运行 main_worker.py --capabilities。SUBTITLE_APP_ASSETS 可以指定 assets 目录的绝对路径，未设置时沿用原有资产查找方式。模型通过任务的 model_path 字段独立指定。后端能力由 --capabilities 明确返回。
 
 独立 native-develop.yml 为手动 CPU 开发构建，仅允许 develop 分支和公开仓库标准 Windows runner，产物按 3 天保留。运行前核实免费运行及存储额度和付费限制，此工作流只上传开发产物。
+
+## 最新组件与布局结果
+
+[run 47542913248](https://github.com/Alaric-F/offline_subtitles/actions/runs/47542913248) 对 `cd23a67` 的 Windows MSVC 构建和冻结组件验证通过。主程序 EXE 为 568,832 字节，独立 worker EXE 为 37,262,884 字节。
+
+| 独立下载组件 | ZIP 字节数 |
+|---|---:|
+| 主程序 app | 285,527（约 286 KB） |
+| Whisper CPU 后端 | 287,099,609 |
+| 官方 base 模型 | 133,215,581 |
+| 三包合计 | 420,600,717（约 421 MB） |
+
+以上为 CPU 开发组件，不能当作 CUDA 包大小。仅更新主界面时可只替换 app 组件，保留后端和模型；完整组件的自动事务更新仍待完成。
+
+本次 Python 检查 17 项通过、5 项因测试阶段未找到 FFmpeg 跳过；随后最终组件的真实双音轨样片转录通过。C++ 三项 CTest 均通过，其中 `native-dpi-layout` 执行 18 组模拟 DPI/窗口几何检查，覆盖输入区滚动、Tab 聚焦可见性以及固定任务按钮、状态、进度和日志。它在真实 Windows 控件上模拟布局 DPI，目标窗口尺寸会限制在 runner 可用工作区；不是三套真实系统缩放设备的人工验收。
+
+最终组件的无 Qt、能力查询、资产导入、自定义中文文件名 `.pt` 推理、样片转录、文件保持不变及 GUI 启动截图检查均通过。验证进程的 stdin 管道保持打开直到退出。新的 C++ 界面完整操作流程、用户长音频、GPU 与干净设备仍需继续验收。

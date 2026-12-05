@@ -5,6 +5,13 @@ using System.Runtime.InteropServices;
 
 public static class OfflineSubtitlesDelta
 {
+    public static void ReplaceFile(string sourcePath, string targetPath)
+    {
+        // Windows PowerShell converts a $null string argument to an empty string.
+        // Pass the genuine null backup path inside managed code instead.
+        File.Replace(sourcePath, targetPath, null);
+    }
+
     private const long RawFileType = 1;
     // The WinSDK default limit is 32 MiB. The application EXEs exceed it.
     private const long IgnoreFileSizeLimit = 0x00020000;

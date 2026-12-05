@@ -3,10 +3,25 @@
 面向 Windows 10/11 x64 的便携字幕 GUI，使用 **官方 OpenAI Whisper**。
 最终范围：中文音轨生成中文 SRT，英文音轨生成英文 SRT；不包含翻译模型、互译或双语输出。
 
-**交付状态：Windows x64 便携包已构建，打包后的 EXE 已通过资产校验、CPU 模型推理、GUI 启动和真实多音轨英文样片转录检查。**
-Windows 干净设备、断网和 NVIDIA GPU 的实际验收仍待完成。Linux 源码验证记录见 [VALIDATION.md](VALIDATION.md)，最新 Windows 自动检查见[构建记录](https://github.com/Alaric-F/offline_subtitles/actions/runs/47507888418)。
+**v0.1.1 已修复初始化卡住，提供浅色界面和约 152 KB 的更新包。** 已在最终 Windows 程序上用 23 分 43 秒真实音频完成 CPU 两次转录、取消和工作进程断网验证，并通过原版/诊断版的更新与回退检查。详见 [Windows 验证记录](docs/windows-v0.1.1-validation.md)。GPU 尚无实机验证，字幕仍需校对。
 
-## 下载便携包
+C++ 主界面、独立后端和模型组件的改造在 [`develop` 分支](https://github.com/Alaric-F/offline_subtitles/tree/develop) 推进，当前正式修复版仍使用 Qt 界面。
+
+## v0.1.1 初始化修复与浅色界面
+
+本次修复 Windows 工作进程在初始化 NumPy/PyTorch 时与取消监听线程发生的管道死锁。长音频继续由官方 Whisper `transcribe()` 处理，恢复官方默认的重复检测与温度回退，没有增加自定义切片拼接。界面改为浅色。
+
+已有 v0.1.0 完整包或初始化诊断版的用户，只需下载约 **152 KB**（151,971 字节）的 `OfflineSubtitles-windows-x64-hotfix.zip`，见 [Releases](https://github.com/Alaric-F/offline_subtitles/releases)。
+
+1. 关闭程序及正在运行的字幕任务，解压 hotfix ZIP。
+2. 双击 `apply_hotfix.cmd`，按提示拖入含有 `OfflineSubtitles.exe` 的现有软件文件夹并回车。
+3. 提示完成后，仍从原文件夹运行 `OfflineSubtitles.exe`。
+
+更新只核验并替换两个 EXE，不复制或全量校验运行库和模型，也不新建完整软件目录。原 EXE 保存在程序目录中的 `.offline-subtitles-hotfix-*` 回退目录；需要撤销时运行同一更新包内的 `rollback_hotfix.cmd`，选择同一个程序文件夹。模型、设置和输出保留原位。
+
+旧的约 141 MB 初始化诊断更新只增加阶段日志，未解决死锁，已由本修复替代。首次使用仍需先解压下方完整包，再安装本修复。
+
+## 首次安装完整包
 
 GPU 紧凑包合计约 **2.25 GB**，相比此前约 3.62 GB 的 ZIP 包减少约 **38%**。Release 提供免登录的分卷下载入口，包含完整 CUDA 运行库、FFmpeg 和多语言 `base` 模型。[打开 Release 下载页面](https://github.com/Alaric-F/offline_subtitles/releases/tag/v0.1.0)
 
@@ -16,29 +31,15 @@ GPU 紧凑包合计约 **2.25 GB**，相比此前约 3.62 GB 的 ZIP 包减少�
 - [第 2 段，约 1.07 GB](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64.7z.002)
 - [第 3 段，约 101 MB](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64.7z.003)
 
-将全部分段放在同一文件夹，保留文件名和 `.001`、`.002`、`.003` 扩展名，用 7-Zip 打开第 1 段解压。保留完整的 `OfflineSubtitles` 目录，双击 `OfflineSubtitles.exe` 启动。[7-Zip 官方网站](https://www.7-zip.org/)
+将全部分段放在同一文件夹，保留文件名和 `.001`、`.002`、`.003` 扩展名，用 7-Zip 打开第 1 段解压。保留完整的 `OfflineSubtitles` 目录，按上方说明安装 v0.1.1 修复后，双击 `OfflineSubtitles.exe` 启动。[7-Zip 官方网站](https://www.7-zip.org/)
 
 Release 链接支持兼容下载器断点续传和多线程下载，实际速度取决于线路。分卷由已验证的 7z 包直接分割而成，重新拼接的 SHA-256 已核对一致。每段文件的 SHA-256 可用于下载后校验。[下载校验清单](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/SHA256SUMS)
 
-需要使用 Windows 内置 ZIP 解压的用户，也可下载前一版约 3.62 GB 的 ZIP 包。该 Actions 下载需要登录，产物默认保留 7 天。[打开 ZIP 下载页面](https://github.com/Alaric-F/offline_subtitles/actions/runs/47504492116)
-
-## 初始化诊断更新
-
-v0.1.0 在提取音轨后初始化 PyTorch、Whisper 和计算设备时，会保留旧的提取进度，旧日志也未记录这些阶段。初始化诊断更新会分别显示并记录初始化、模型加载、音频准备和转录阶段，以及实际使用的 CPU 或 CUDA。初始化等待超过 60 秒时会记录一次诊断堆栈，供排查具体阻塞位置。
-
-已有完整包的用户可安装约 **141 MB** 的轻量更新。此更新已在 Windows 上从实际发布的 v0.1.0 完整包组装新目录，并通过 EXE 和真实样片验证。[下载初始化诊断更新 ZIP](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64-update.zip)
-
-1. 关闭当前程序，将更新 ZIP 解压到一个新文件夹。
-2. 双击 `apply_update.cmd`，按提示将含有 `OfflineSubtitles.exe` 的旧软件文件夹拖入窗口并回车。
-3. 更新完成后，从同级新生成的 `<旧文件夹名>-updated` 目录运行 `OfflineSubtitles.exe`。
-
-更新会校验并复用旧目录中的大型组件和模型。自行添加的其他模型和历史输出可从旧目录获取。诊断时可先选择 `base` 与 CPU，遇到初始化等待可查看新任务目录的 `run.log`。用户机器上的实际阻塞原因需结合该日志确认。[更新包 SHA-256](https://github.com/Alaric-F/offline_subtitles/releases/download/v0.1.0/OfflineSubtitles-windows-x64-update.zip.sha256)
-
 ## 界面预览
 
-![离线字幕工坊 GUI，展示音轨选择、转录设置和英文字幕生成完成状态](evidence/gui-source-completed.png)
+![离线字幕工坊 v0.1.1 的浅色界面](evidence/gui-windows-v0.1.1.png)
 
-截图来自 Linux CPU 环境中的源码 GUI，展示英文样片转录完成后的界面。
+截图来自最终打包的 Windows v0.1.1 程序，展示启动后的浅色界面。
 
 ## 使用流程
 

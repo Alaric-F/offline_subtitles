@@ -16,6 +16,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.verify_windows import file_sha256, protocol_events, stop_process_tree
+from scripts.verify_native_ui import verify as verify_native_ui
 
 
 def run_command(name, command, output, checks, cwd=None, timeout=300):
@@ -144,6 +145,8 @@ def main():
         with screenshot.open("rb") as image:
             assert image.read(2) == b"BM"
         report["checks"]["native_gui_capture"] = {"passed": True}
+        gui_report = verify_native_ui(layout, model, video, output / "native-ui", track=2, repeat=2, cancel=True)
+        report["checks"]["native_gui_real_tasks"] = {"passed": gui_report["passed"], "runs": gui_report["runs"]}
         report["automated_checks_passed"] = True
     except Exception as error:
         report["automated_checks_passed"] = False

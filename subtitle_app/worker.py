@@ -17,7 +17,7 @@ import wave
 from .backends import Recognizer, get_recognizer
 from .core import (DEFAULT_MARKERS, Segment, asset_root, clean_text, executable, extract_command,
                    numbered_path, parse_probe, publish_new_file, read_json, render_srt,
-                   subprocess_flags, validate_output_name, write_srt)
+                   subprocess_flags, timeline_origin, validate_output_name, write_srt)
 
 CANCELLED = threading.Event()
 CHILD_LOCK = threading.Lock()
@@ -112,7 +112,8 @@ def probe(video: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path) -> None:
+def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir: Path,
+            timeline_start: float = 0.0) -> None:
     global CHILD
     number = 1
     while True:
@@ -125,7 +126,7 @@ def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir:
     with error_log:
         with CHILD_LOCK:
             check_cancel()
-            CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav),
+            CHILD = subprocess.Popen(extract_command(executable("ffmpeg"), video, track, wav, timeline_start),
                                      stdout=subprocess.PIPE, stderr=error_log, text=True,
                                      encoding="utf-8", **subprocess_flags())
             process = CHILD
@@ -251,7 +252,8 @@ def run_job(config: dict) -> None:
         raise ValueError("不支持的设备")
     executable("ffmpeg")
     emit("progress", stage="检查音轨", percent=0)
-    tracks, duration = parse_probe(probe(video))
+    media_info = probe(video)
+    tracks, duration = parse_probe(media_info)
     track = int(config["track"])
     if track not in {t.index for t in tracks}:
         raise ValueError("所选音轨已不存在，请重新读取视频")
@@ -260,7 +262,7 @@ def run_job(config: dict) -> None:
     while wav.exists() or wav.is_symlink():
         number += 1
         wav = numbered_path(work / "audio.wav", number)
-    extract(video, track, wav, duration, logs)
+    extract(video, track, wav, duration, logs, timeline_origin(media_info))
     emit("progress", stage="音轨提取完成", percent=14)
     segments = recognize(wav, model_path, language, config["device"], backend)
     markers = config.get("markers", DEFAULT_MARKERS)

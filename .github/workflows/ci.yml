@@ -1,0 +1,84 @@
+name: Continuous validation
+on:
+  push:
+    branches: [main, develop, 'feature/**', 'integrate/**', 'ci/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: validation-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  revision:
+    if: ${{ !github.event.repository.private }}
+    name: Capture test revisions
+    runs-on: ubuntu-24.04
+    outputs:
+      head: ${{ steps.revisions.outputs.head }}
+      base: ${{ steps.revisions.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: revisions
+        name: Capture the source and main commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          printf 'head=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          printf 'base=%s\n' "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+  backend:
+    name: Backend and file operations
+    needs: revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.revision.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the merge with the captured main revision
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.revision.outputs.base }}
+        run: git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff "$BASE_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install small test dependencies and real FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install pytest==8.3.5 numpy==2.2.5 psutil==7.2.2
+          ffmpeg -version
+          ffprobe -version
+      - name: Run backend, output and packaging regressions
+        run: python -m pytest -q --ignore=tests/test_gui.py
+  windows:
+    name: Windows components
+    needs: revision
+    uses: ./.github/workflows/windows-cpu-check.yml
+    with:
+      head_sha: ${{ needs.revision.outputs.head }}
+      base_sha: ${{ needs.revision.outputs.base }}
+  required:
+    name: Required validation
+    if: ${{ always() && !github.event.repository.private }}
+    needs: [revision, backend, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every validation job to pass
+        env:
+          REVISION_RESULT: ${{ needs.revision.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          test "$REVISION_RESULT" = success
+          test "$BACKEND_RESULT" = success
+          test "$WINDOWS_RESULT" = success

@@ -115,11 +115,11 @@ CUDA 运行库体积较大，便携包预计是 GB 级；这不是一个几十 M
 
 ## 云端 Windows 构建
 
-仓库包含 `.github/workflows/windows-build.yml`，使用 `windows-2022` runner。推送应用或构建代码到 main 时自动触发，也可在 Actions 页面手动运行。
+仓库包含 `.github/workflows/windows-build.yml`，使用 `windows-2022` runner。已关闭推送触发，只允许在 Actions 页面手动运行。运行前必须确认剩余免费运行/存储额度，并确保超额付费已禁用，然后勾选 free_usage_confirmed。该勾选项不是账单限额的技术保证。
 FFmpeg 9.1 Windows 静态发行版的下载地址和 SHA-256 已固定，且已与发行方公布的校验值核对；无需手工填写输入。工作流会再次验证下载的文件。
 默认创建含 CUDA 运行库的包，但普通 runner 上只能做 CPU 验证。构建产物与验证记录分别作为 artifacts 保存。
 
-实际构建结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流还会对打包后的程序运行真实多音轨英文样片，最后输出 ZIP64 便携包和 SHA-256。当前 Codex Cloud 开发环境仍为 Linux，Windows 构建由 GitHub runner 完成。
+用户要求不使用任何付费功能。首次构建已主动取消，尚未验证 Windows EXE；在确认免费额度及禁止超额付费前不要重跑。实际构建结果请查看 GitHub Actions 的运行状态和 `windows-build-evidence` artifact。工作流还会对打包后的程序运行真实多音轨英文样片，最后输出 ZIP64 便携包和 SHA-256。当前 Codex Cloud 开发环境仍为 Linux，Windows 构建由 GitHub runner 完成。
 
 ## Windows 目标机验收
 

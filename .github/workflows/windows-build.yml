@@ -1,17 +1,12 @@
 name: Windows portable build and verification
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'subtitle_app/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'main.py'
-      - 'portable.spec'
-      - 'requirements*.txt'
-      - 'pyproject.toml'
-      - '.github/workflows/windows-build.yml'
   workflow_dispatch:
+    inputs:
+      free_usage_confirmed:
+        description: 'Confirm sufficient free Actions/storage quota and paid overage disabled before running'
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -19,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: ${{ inputs.free_usage_confirmed }}
     runs-on: windows-2022
     timeout-minutes: 60
     env:

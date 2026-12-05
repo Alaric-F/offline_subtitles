@@ -467,9 +467,9 @@ DWORD grant_data_directory_modify(HANDLE directory, const fs::path& path, PSID s
     if (!InitializeSecurityDescriptor(&target, SECURITY_DESCRIPTOR_REVISION) ||
         !SetSecurityDescriptorDacl(&target, TRUE, updated, FALSE))
         return GetLastError();
-    // SetFileSecurityW explicitly leaves existing children unchanged. Unlike
-    // SetSecurityInfo, it does not convert their inherited ACEs to explicit ACEs
-    // while this directory is exclusive. New children inherit the Modify ACE.
+    // SetFileSecurityW documents that directory security updates are not
+    // inherited by children. Tests compare independent getter views of existing
+    // children; new children are expected to inherit the Modify ACE.
     // Both this target and its ancestors remain locked against path replacement.
     // https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-setfilesecurityw
     if (!SetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, &target))

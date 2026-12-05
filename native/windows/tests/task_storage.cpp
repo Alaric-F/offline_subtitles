@@ -81,7 +81,7 @@ std::wstring dacl(const fs::path& path) {
     return result;
 }
 
-bool inheritable_modify(const fs::path& path, const std::wstring& sid_text) {
+bool user_modify(const fs::path& path, const std::wstring& sid_text, BYTE required_flags) {
     PSID sid = nullptr;
     require(ConvertStringSidToSidW(sid_text.c_str(), &sid) != FALSE, "could not parse test user SID");
     PACL acl = nullptr;
@@ -96,8 +96,7 @@ bool inheritable_modify(const fs::path& path, const std::wstring& sid_text) {
             if (!GetAce(acl, index, &raw)) continue;
             const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(raw);
             if (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-                (ace->Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) ==
-                    (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) &&
+                (ace->Header.AceFlags & required_flags) == required_flags &&
                 (ace->Mask & modify) == modify && EqualSid(sid, const_cast<DWORD*>(&ace->SidStart))) found = true;
         }
     }
@@ -253,6 +252,7 @@ void test_acl_scope() {
         fs::path logs, cache;
         ~Cleanup() {
             DeleteFileW((logs / L"scope-sentinel.txt").c_str());
+            DeleteFileW((logs / L"scope-future.txt").c_str());
             RemoveDirectoryW(logs.c_str());
             RemoveDirectoryW(cache.c_str());
         }
@@ -267,17 +267,35 @@ void test_acl_scope() {
     const auto existing = logs / L"scope-sentinel.txt";
     write(existing, "existing children must not receive helper ACL propagation");
     const auto existing_before = dacl(existing);
-    const DWORD result = prepare_data_directories_for_user(current_user_sid());
+    const auto sid = current_user_sid();
+    HANDLE conflict = CreateFileW(logs.c_str(), FILE_LIST_DIRECTORY,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(conflict != INVALID_HANDLE_VALUE, "could not open directory sharing-conflict fixture");
+    const DWORD blocked = prepare_data_directories_for_user(sid);
+    CloseHandle(conflict);
+    require(blocked == ERROR_SHARING_VIOLATION &&
+        !is_storage_permission_error(std::error_code(blocked, std::system_category())),
+        "exclusive target sharing conflict was mistaken for a permission error");
+    require(dacl(existing) == existing_before, "failed exclusive open changed an existing child ACL");
+    const DWORD result = prepare_data_directories_for_user(sid);
     require(result == ERROR_SUCCESS, "limited logs/cache ACL helper failed in writable test-executable directory");
     require(fs::is_directory(logs) && fs::is_directory(cache), "helper did not prepare actual-executable data directories");
     require(dacl(root) == root_before && dacl(exe) == exe_before, "helper changed executable or its parent ACL");
     require(dacl(app_data_directory()) == isolated_before, "helper incorrectly used the environment override");
     require(dacl(existing) == existing_before, "helper propagated ACL changes to an existing child");
-    const auto sid = current_user_sid();
-    require(inheritable_modify(logs, sid) && inheritable_modify(cache, sid), "helper omitted inheritable user Modify rights");
+    const BYTE inherit_flags = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    require(user_modify(logs, sid, inherit_flags) && user_modify(cache, sid, inherit_flags),
+        "helper omitted inheritable user Modify rights");
+    const auto future = logs / L"scope-future.txt";
+    write(future, "new children inherit user Modify rights");
+    require(user_modify(future, sid, INHERITED_ACE), "new child did not inherit user Modify rights");
+    const auto future_before = dacl(future);
     require(prepare_data_directories_for_user(sid) == ERROR_SUCCESS, "repeat helper call failed");
     require(dacl(existing) == existing_before, "helper propagated ACL changes to an existing child");
+    require(dacl(future) == future_before, "repeat helper changed a child created after the first grant");
     require(DeleteFileW(existing.c_str()) != FALSE, "could not remove helper scope sentinel");
+    require(DeleteFileW(future.c_str()) != FALSE, "could not remove future-inheritance sentinel");
     require(RemoveDirectoryW(logs.c_str()) && RemoveDirectoryW(cache.c_str()), "could not remove empty helper test directories");
     require(is_storage_permission_error(std::error_code(ERROR_ACCESS_DENIED, std::system_category())) &&
         !is_storage_permission_error(std::error_code(ERROR_SHARING_VIOLATION, std::system_category())),

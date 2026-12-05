@@ -418,9 +418,10 @@ struct PermissionLocalMemory {
 }
 
 PermissionHandle open_permission_directory(
-    const std::filesystem::path& path, DWORD access) {
+    const std::filesystem::path& path, DWORD access,
+    DWORD sharing = FILE_SHARE_READ | FILE_SHARE_WRITE) {
     PermissionHandle handle(CreateFileW(
-        path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        path.c_str(), access, sharing, nullptr,
         OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (handle.value == INVALID_HANDLE_VALUE)
@@ -462,8 +463,9 @@ DWORD grant_data_directory_modify(HANDLE directory, PSID sid) {
     PermissionLocalMemory owned_updated(updated);
     if (result != ERROR_SUCCESS)
         return result;
-    // MAXIMUM_ALLOWED suppresses propagation to existing children, including
-    // hard links or reparse points. Future children inherit this Modify ACE.
+    // These target directory handles are opened with share mode 0 below.
+    // SetSecurityInfo documents that exclusive directory access prevents ACE
+    // propagation to existing children. Future children inherit this Modify ACE.
     // https://learn.microsoft.com/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo
     return SetSecurityInfo(
         directory, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
@@ -551,10 +553,11 @@ DWORD prepare_data_directories_for_user(const std::wstring& sid_text) noexcept {
                     return error;
             }
         }
-        // Omitting FILE_SHARE_DELETE holds these directory objects and their
-        // ancestors stable until both handle-based ACL operations finish.
-        auto logs_handle = open_permission_directory(logs, MAXIMUM_ALLOWED);
-        auto cache_handle = open_permission_directory(cache, MAXIMUM_ALLOWED);
+        // Ancestors deny DELETE sharing, keeping the paths stable. Open both
+        // targets exclusively before either update to prevent existing-child
+        // ACE propagation. A sharing conflict leaves both target DACLs unchanged.
+        auto logs_handle = open_permission_directory(logs, MAXIMUM_ALLOWED, 0);
+        auto cache_handle = open_permission_directory(cache, MAXIMUM_ALLOWED, 0);
         DWORD result = grant_data_directory_modify(logs_handle.value, sid);
         if (result != ERROR_SUCCESS)
             return result;
@@ -574,10 +577,12 @@ DWORD prepare_data_directories_for_user(const std::wstring& sid_text) noexcept {
 }
 
 bool is_storage_permission_error(const std::error_code& error) noexcept {
-    return error == std::errc::permission_denied ||
-        (error.category() == std::system_category() &&
-         (error.value() == ERROR_ACCESS_DENIED ||
-          error.value() == ERROR_PRIVILEGE_NOT_HELD));
+    // Windows can map sharing violations to generic permission_denied. Those
+    // require closing the conflicting handle, not a request for elevation.
+    if (error.category() == std::system_category()) {
+        return error.value() == ERROR_ACCESS_DENIED || error.value() == ERROR_PRIVILEGE_NOT_HELD;
+    }
+    return error == std::errc::permission_denied;
 }
 
 bool storage_override_active() noexcept {

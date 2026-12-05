@@ -1,6 +1,9 @@
 #include "process_controller.h"
 #include "settings.h"
 #include "backend_protocol.h"
+#include "progress_estimate.h"
+#include "task_storage.h"
+#include "file_hash.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -15,6 +18,7 @@
 #include <cwctype>
 #include <cctype>
 #include <utility>
+#include <optional>
 
 using nlohmann::json;
 
@@ -23,8 +27,8 @@ constexpr UINT_PTR TIMER_STATUS = 1, TIMER_SMOKE = 2, TIMER_LAYOUT_SMOKE = 3;
 constexpr UINT WM_CHECK_COMPONENT = WM_APP + 13;
 enum ControlId {
     OPEN_MEDIA = 100, BACKEND_EDIT, OPEN_BACKEND, MODEL_EDIT, OPEN_MODEL, TRACK,
-    REPROBE, LANGUAGE, DEVICE, MARKERS, OUTPUT_EDIT, OPEN_FOLDER, KEEP_WAV,
-    GENERATE, CANCEL, REVEAL, ADVANCED
+    REPROBE, LANGUAGE, DEVICE, OUTPUT_EDIT = 110, OPEN_FOLDER, KEEP_WAV,
+    GENERATE, CANCEL, REVEAL, ADVANCED, OUTPUT_FILENAME, OPEN_LOGS
 };
 
 std::wstring text(HWND control) {
@@ -143,6 +147,15 @@ public:
     fs::path smoke_path, layout_report;
     int result = 0;
 
+    ~Application() {
+        // Keep the task's exclusive storage lock until every worker process has exited,
+        // including exceptional message-loop shutdowns that do not send WM_DESTROY.
+        process.terminate();
+        process.finish();
+        finish_storage(false);
+        if (permission_helper) CloseHandle(permission_helper);
+    }
+
     bool keyboard(const MSG& message) {
         if (message.message != WM_KEYDOWN) return false;
         try {
@@ -198,9 +211,9 @@ private:
     bool layout_testing = false;
     RECT layout_work_area{};
     HWND title{}, subtitle{}, media{}, media_button{}, backend{}, backend_button{},
-        model{}, model_button{}, tracks{}, reprobe{}, language{}, device{}, markers{},
+        model{}, model_button{}, tracks{}, reprobe{}, language{}, device{}, filename{},
         output{}, output_button{}, keep_wav{}, note{}, generate{}, cancel{}, reveal{},
-        status{}, progress{}, log_view{}, advanced{}, advanced_note{};
+        status{}, timing{}, logs_button{}, progress{}, log_view{}, advanced{}, advanced_note{};
     std::vector<HWND> labels;
     HFONT font = nullptr, title_font = nullptr;
     int dpi = 96;
@@ -214,10 +227,19 @@ private:
     std::uint64_t generation = 0;
     ULONGLONG last_event = 0, cancel_deadline = 0, capability_deadline = 0;
     std::wstring phase = L"选择视频或音频文件", error_message;
-    fs::path video, job_directory, result_directory;
+    fs::path video, result_directory;
     std::vector<AudioTrack> audio_tracks;
     ProcessController process;
-    std::ofstream run_log;
+    ProgressEstimate estimate;
+    std::optional<TaskStorage> storage;
+    bool log_write_failed = false;
+    struct PreparedJob {
+        json config;
+        fs::path target, model;
+        std::wstring component;
+    };
+    std::optional<PreparedJob> pending_job;
+    HANDLE permission_helper = nullptr;
 
     static LRESULT CALLBACK form_procedure(HWND panel, UINT message, WPARAM wparam, LPARAM lparam,
         UINT_PTR, DWORD_PTR reference) {
@@ -271,7 +293,7 @@ private:
         media = control(L"EDIT", L"将视频或音频拖入窗口，或选择本地文件", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
             0, WS_EX_CLIENTEDGE);
         media_button = control(L"BUTTON", L"选择文件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_MEDIA);
-        for (const auto* label : {L"语音组件", L"Whisper 模型", L"音轨", L"原音语言", L"清理标记", L"输出位置"})
+        for (const auto* label : {L"语音组件", L"Whisper 模型", L"音轨", L"原音语言", L"输出位置", L"字幕文件名"})
             labels.push_back(control(L"STATIC", label, SS_LEFT | SS_CENTERIMAGE));
         backend = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, BACKEND_EDIT, WS_EX_CLIENTEDGE);
         backend_button = control(L"BUTTON", L"选择组件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_BACKEND);
@@ -289,14 +311,15 @@ private:
         SendMessageW(device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动 · CUDA 优先"));
         SendMessageW(device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"CPU"));
         SendMessageW(device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"NVIDIA CUDA"));
-        markers = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, MARKERS, WS_EX_CLIENTEDGE);
         output = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, OUTPUT_EDIT, WS_EX_CLIENTEDGE);
-        SendMessageW(output, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"留空时，在源文件旁创建独立任务目录"));
+        SendMessageW(output, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"默认保存到视频所在目录"));
         output_button = control(L"BUTTON", L"选择目录…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_FOLDER);
+        filename = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, OUTPUT_FILENAME, WS_EX_CLIENTEDGE);
+        SendMessageW(filename, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"选择文件后自动填入，可自行修改"));
         keep_wav = control(L"BUTTON", L"成功后保留 WAV（16 kHz / 单声道）", BS_AUTOCHECKBOX | WS_TABSTOP, KEEP_WAV);
-        note = control(L"STATIC", L"原始 Whisper 模型直接读取，无需转换。全程离线运行。失败或取消时保留日志与已提取音频。", SS_LEFT);
+        note = control(L"STATIC", L"原始 Whisper 模型直接读取，全程离线。覆盖同名字幕前会询问，日志与临时音频单独保存。", SS_LEFT);
         for (HWND item : {title, subtitle, media, media_button, backend, backend_button, advanced, advanced_note,
-            model, model_button, tracks, reprobe, language, device, markers, output, output_button, keep_wav, note})
+            model, model_button, tracks, reprobe, language, device, filename, output, output_button, keep_wav, note})
             SetParent(item, form_panel);
         for (HWND label : labels) SetParent(label, form_panel);
         for (HWND child = GetWindow(form_panel, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
@@ -305,6 +328,8 @@ private:
         cancel = control(L"BUTTON", L"取消任务", BS_PUSHBUTTON | WS_TABSTOP, CANCEL);
         reveal = control(L"BUTTON", L"打开输出目录", BS_PUSHBUTTON | WS_TABSTOP, REVEAL);
         status = control(L"STATIC", phase.c_str(), SS_LEFT | SS_CENTERIMAGE);
+        timing = control(L"STATIC", L"已用 — · 预计剩余 —", SS_LEFT | SS_CENTERIMAGE);
+        logs_button = control(L"BUTTON", L"打开日志", BS_PUSHBUTTON | WS_TABSTOP, OPEN_LOGS);
         progress = control(PROGRESS_CLASSW, L"", PBS_SMOOTH);
         SendMessageW(progress, PBM_SETRANGE32, 0, 100);
         log_view = control(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
@@ -316,7 +341,6 @@ private:
         SetWindowTextW(backend, settings.backend.c_str());
         SetWindowTextW(model, settings.model.c_str());
         SetWindowTextW(output, settings.output.c_str());
-        SetWindowTextW(markers, settings.markers.c_str());
         SendMessageW(language, CB_SETCURSEL, settings.language == "zh" ? 1 : 0, 0);
         SendMessageW(device, CB_SETCURSEL, settings.device == "cpu" ? 1 : settings.device == "cuda" ? 2 : 0, 0);
         SendMessageW(keep_wav, BM_SETCHECK, settings.keep_wav ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -354,7 +378,7 @@ private:
         int width = bounds.right, height = bounds.bottom;
         int margin = scale(16), gap = scale(8), available = std::max(1, width - 2 * margin);
         int button = std::min(scale(118), std::max(scale(85), (available - scale(120) - 2 * gap) / 2));
-        int footer = scale(134);
+        int footer = scale(166);
         int preferred_form = std::min(scale(160), height * 45 / 100);
         int log_height = std::clamp(height - footer - preferred_form, scale(32), scale(120));
         if (height - footer - log_height < scale(40)) log_height = 0;
@@ -366,7 +390,9 @@ private:
         move(generate, margin, y, available - 2 * button - 2 * gap, scale(40));
         move(cancel, width - margin - 2 * button - gap, y, button, scale(40));
         move(reveal, width - margin - button, y, button, scale(40)); y += scale(48);
-        move(status, margin, y, available, scale(26)); y += scale(32);
+        move(status, margin, y, available - button - gap, scale(26));
+        move(logs_button, width - margin - button, y, button, scale(26)); y += scale(32);
+        move(timing, margin, y, available, scale(26)); y += scale(32);
         move(progress, margin, y, available, scale(18)); y += scale(26);
         ShowWindow(log_view, log_height ? SW_SHOW : SW_HIDE);
         if (log_height) move(log_view, margin, y, available, log_height);
@@ -406,9 +432,9 @@ private:
         int first = (field - gap) * 3 / 5;
         move(language, x, y, first, scale(150));
         move(device, x + first + gap, y, field - first - gap, scale(180)); y += row + gap;
-        move(labels[4], margin, y, label, row);
-        move(markers, x, y, field, row); y += row + gap;
-        field_row(5, output, output_button);
+        field_row(4, output, output_button);
+        move(labels[5], margin, y, label, row);
+        move(filename, x, y, field, row); y += row + gap;
         move(keep_wav, x, y, field, scale(28)); y += scale(34);
         move(note, margin, y, available, scale(38)); y += scale(43);
         form_content = y + margin;
@@ -486,7 +512,8 @@ private:
                             inner.bottom <= outer.bottom && inner.right > inner.left && inner.bottom > inner.top;
                     };
                     for (const auto& item : {std::pair<const char*, HWND>{"generate", generate}, {"cancel", cancel},
-                        {"open_output", reveal}, {"status", status}, {"progress", progress}, {"log", log_view}}) {
+                        {"open_output", reveal}, {"status", status}, {"timing", timing}, {"open_logs", logs_button},
+                        {"progress", progress}, {"log", log_view}}) {
                         RECT rect{};
                         GetWindowRect(item.second, &rect);
                         MapWindowPoints(HWND_DESKTOP, window, reinterpret_cast<POINT*>(&rect), 2);
@@ -515,7 +542,13 @@ private:
                     MapWindowPoints(HWND_DESKTOP, form_panel, reinterpret_cast<POINT*>(&model_rect), 2);
                     bool focus_visible = contained(model_rect, viewport);
                     entry["focused_model_visible"] = focus_visible;
-                    if (!scroll_ok || !focus_visible || !bottom_visible) entry["passed"] = false;
+                    SetFocus(filename);
+                    RECT filename_rect{};
+                    GetWindowRect(filename, &filename_rect);
+                    MapWindowPoints(HWND_DESKTOP, form_panel, reinterpret_cast<POINT*>(&filename_rect), 2);
+                    bool filename_visible = contained(filename_rect, viewport);
+                    entry["focused_filename_visible"] = filename_visible;
+                    if (!scroll_ok || !focus_visible || !filename_visible || !bottom_visible) entry["passed"] = false;
                     if (!entry["passed"].get<bool>()) report["passed"] = false;
                     report["cases"].push_back(std::move(entry));
                 }
@@ -533,7 +566,6 @@ private:
         value.backend = trim(text(backend));
         value.model = trim(text(model));
         value.output = trim(text(output));
-        value.markers = text(markers);
         value.language = SendMessageW(language, CB_GETCURSEL, 0, 0) == 1 ? "zh" : "en";
         LRESULT selection = SendMessageW(device, CB_GETCURSEL, 0, 0);
         value.device = selection == 1 ? "cpu" : selection == 2 ? "cuda" : "auto";
@@ -557,7 +589,22 @@ private:
         SendMessageW(log_view, EM_SETSEL, static_cast<WPARAM>(-1), static_cast<LPARAM>(-1));
         SendMessageW(log_view, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(line.c_str()));
         SendMessageW(log_view, EM_SCROLLCARET, 0, 0);
-        if (run_log.is_open()) { run_log << utf8(line); run_log.flush(); }
+        if (storage && !log_write_failed) {
+            try { storage->append_log(utf8(line)); }
+            catch (const std::exception& error) {
+                log_write_failed = true;
+                std::wstring warning = L"日志文件写入失败：" + wide(error.what()) + L"\r\n";
+                SendMessageW(log_view, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(warning.c_str()));
+            }
+        }
+    }
+
+    void finish_storage(bool success) {
+        if (!storage) return;
+        auto ended = std::move(storage);
+        storage.reset();
+        try { ended->finish(success); }
+        catch (const std::exception& error) { log(L"任务目录整理失败：" + wide(error.what())); }
     }
 
     void set_phase(const std::wstring& value) {
@@ -572,17 +619,17 @@ private:
     }
 
     void refresh_controls() {
-        bool idle = !process.active();
+        bool idle = !process.active() && !permission_helper;
         for (HWND item : {media_button, backend, backend_button, model, model_button, tracks,
-            reprobe, language, device, markers, output, output_button, keep_wav}) EnableWindow(item, idle);
+            reprobe, language, device, filename, output, output_button, keep_wav}) EnableWindow(item, idle);
         EnableWindow(reprobe, idle && !video.empty());
         bool model_ready = idle && capabilities_checked && (!capabilities.recognized || capabilities.whisper_pt);
         EnableWindow(model, model_ready);
         EnableWindow(model_button, model_ready);
         EnableWindow(media_button, idle || kind == Kind::capabilities);
         EnableWindow(backend_button, idle || kind == Kind::capabilities);
-        EnableWindow(generate, model_ready && probe_ok);
-        EnableWindow(cancel, !idle && !cancelling);
+        EnableWindow(generate, model_ready && probe_ok && capabilities.output_options);
+        EnableWindow(cancel, permission_helper ? pending_job.has_value() : !idle && !cancelling);
         EnableWindow(reveal, !result_directory.empty());
     }
 
@@ -597,6 +644,7 @@ private:
     }
 
     void open_media(const fs::path& path) {
+        if (permission_helper) return;
         if (process.active() && kind != Kind::capabilities) return;
         if (!fs::is_regular_file(path)) {
             MessageBoxW(window, L"请选择可读取的本地视频或音频文件。", L"无法打开", MB_OK | MB_ICONWARNING);
@@ -604,8 +652,11 @@ private:
         }
         video = fs::absolute(path);
         SetWindowTextW(media, video.c_str());
-        run_log.close();
+        SetWindowTextW(filename, (video.stem().wstring() + L".srt").c_str());
+        std::wstring output_hint = L"默认：" + video.parent_path().wstring();
+        SendMessageW(output, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(output_hint.c_str()));
         SetWindowTextW(log_view, L"");
+        SetWindowTextW(timing, L"已用 — · 预计剩余 —");
         if (process.active()) { pending_probe = true; return; }
         read_tracks();
     }
@@ -637,7 +688,7 @@ private:
     }
 
     void check_component() {
-        if (process.active()) return;
+        if (process.active() || permission_helper) return;
         capabilities = {};
         capabilities_checked = false;
         capabilities_seen = false;
@@ -654,7 +705,7 @@ private:
     }
 
     void read_tracks() {
-        if (video.empty() || process.active()) return;
+        if (video.empty() || process.active() || permission_helper) return;
         if (!capabilities_checked || capabilities_backend != current_component()) {
             pending_probe = true;
             check_component();
@@ -710,24 +761,8 @@ private:
         } else error_message = L"该文件没有可读取的音轨。";
     }
 
-    fs::path create_job_directory(const Settings& value) {
-        fs::path base = value.output.empty() ? video.parent_path() : fs::absolute(fs::path(value.output));
-        if (!fs::is_directory(base)) throw std::runtime_error("输出目录不存在，请先选择已有文件夹。");
-        SYSTEMTIME stamp{};
-        GetLocalTime(&stamp);
-        wchar_t prefix[80];
-        swprintf_s(prefix, L"subtitles-%04u%02u%02u-%02u%02u%02u-%03u-%lu",
-            stamp.wYear, stamp.wMonth, stamp.wDay, stamp.wHour, stamp.wMinute, stamp.wSecond,
-            stamp.wMilliseconds, GetCurrentProcessId());
-        for (int attempt = 0; attempt < 100; ++attempt) {
-            fs::path candidate = base / (std::wstring(prefix) + (attempt ? L"-" + std::to_wstring(attempt) : L""));
-            if (fs::create_directory(candidate)) return candidate;
-        }
-        throw std::runtime_error("无法创建唯一任务目录。");
-    }
-
     void start_job() {
-        if (process.active() || !probe_ok || video.empty()) return;
+        if (process.active() || permission_helper || !probe_ok || video.empty()) return;
         if (!capabilities_checked || capabilities_backend != current_component()) {
             check_component();
             return;
@@ -736,6 +771,11 @@ private:
         if (index < 0 || static_cast<size_t>(index) >= audio_tracks.size()) return;
         Settings value = settings();
         if (!validate_backend()) return;
+        if (!capabilities.output_options) {
+            MessageBoxW(window, L"请更新语音组件，以支持自定义字幕文件名和独立日志目录。旧版软件仍可继续使用。",
+                L"需要更新语音组件", MB_OK | MB_ICONWARNING);
+            return;
+        }
         fs::path model_path = fs::absolute(fs::path(value.model));
         if (value.model.empty() || !fs::is_regular_file(model_path)) {
             MessageBoxW(window, L"请选择已下载的官方 Whisper .pt 权重。运行时不会自动下载模型。",
@@ -772,36 +812,123 @@ private:
                 return;
             }
         }
-        json clean_markers = json::array();
-        std::wstringstream marker_stream(value.markers);
-        std::wstring item;
-        while (std::getline(marker_stream, item, L';')) if (!(item = trim(item)).empty()) clean_markers.push_back(utf8(item));
-        job_directory = create_job_directory(value);
-        result_directory = job_directory;
-        json config{{"video", utf8(video.wstring())}, {"output_dir", utf8(job_directory.wstring())},
+        std::wstring output_name = subtitle_filename(text(filename));
+        SetWindowTextW(filename, output_name.c_str());
+        fs::path output_directory = value.output.empty() ? video.parent_path() : fs::absolute(fs::path(value.output));
+        if (!fs::is_directory(output_directory)) throw std::runtime_error("输出目录不存在，请先选择已有文件夹。");
+        fs::path target = output_directory / output_name;
+        bool overwrite = fs::exists(target);
+        std::string overwrite_expected_sha256;
+        if (overwrite) {
+            if (!capabilities.overwrite_confirmation) {
+                MessageBoxW(window, L"所选语音组件不支持覆盖确认校验。请更新组件，或改用尚不存在的字幕文件名。",
+                    L"请更新语音组件", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            if (!fs::is_regular_file(target)) throw std::runtime_error("字幕目标不是普通文件，请更换文件名。");
+            overwrite_expected_sha256 = file_sha256(target);
+            std::wstring message = L"以下字幕已存在，是否覆盖？\n\n" + target.wstring() + L"\n\n选择“否”后可修改字幕文件名。";
+            if (MessageBoxW(window, message.c_str(), L"确认覆盖字幕", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+                SetFocus(filename);
+                SendMessageW(filename, EM_SETSEL, 0, -1);
+                set_phase(L"已保留现有字幕，请修改文件名后重试");
+                return;
+            }
+        }
+        json config{{"video", utf8(video.wstring())}, {"output_dir", utf8(output_directory.wstring())},
             {"track", audio_tracks[static_cast<size_t>(index)].index}, {"language", value.language},
             {"model", model_name},
-            {"device", value.device}, {"markers", clean_markers}, {"keep_wav", value.keep_wav}};
+            {"device", value.device}, {"keep_wav", value.keep_wav},
+            {"output_name", utf8(output_name)}, {"overwrite", overwrite}};
+        if (overwrite) config["overwrite_expected_sha256"] = overwrite_expected_sha256;
         add_model_selection(config, capabilities, model_name, utf8(model_path.wstring()));
-        fs::path config_path = job_directory / L"job.json";
-        {
-            std::ofstream stream(config_path, std::ios::binary | std::ios::trunc);
-            stream.exceptions(std::ios::badbit | std::ios::failbit);
-            stream << config.dump(2) << '\n';
+        launch_prepared_job(PreparedJob{std::move(config), target, model_path, value.backend}, true);
+    }
+
+    void launch_prepared_job(PreparedJob job, bool allow_permission_request) {
+        try {
+            storage.emplace(TaskStorage::create());
+            log_write_failed = false;
+        } catch (const std::system_error& error) {
+            if (!allow_permission_request || storage_override_active() || !is_storage_permission_error(error.code())) throw;
+            std::wstring question = L"无法写入软件的日志与缓存目录：\n\n" + TaskStorage::logs_root().wstring() +
+                L"\n" + TaskStorage::cache_root().wstring() +
+                L"\n\n是否申请系统权限，允许当前用户写入这两个目录？授权只处理这两个目录，不会以管理员身份运行界面或模型。";
+            if (MessageBoxW(window, question.c_str(), L"申请目录写入权限", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+                set_phase(L"未获得日志目录写入权限，任务尚未启动");
+                refresh_controls();
+                return;
+            }
+            std::wstring executable(32768, L'\0');
+            DWORD size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+            if (!size || size >= executable.size()) throw std::runtime_error("无法定位目录授权程序。");
+            executable.resize(size);
+            std::wstring arguments = L"--prepare-data-dir " + current_user_sid();
+            SHELLEXECUTEINFOW request{};
+            request.cbSize = sizeof(request);
+            request.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+            request.hwnd = window;
+            request.lpVerb = L"runas";
+            request.lpFile = executable.c_str();
+            request.lpParameters = arguments.c_str();
+            request.nShow = SW_HIDE;
+            if (!ShellExecuteExW(&request)) {
+                DWORD code = GetLastError();
+                log(code == ERROR_CANCELLED ? L"已取消系统权限申请，任务尚未启动。" :
+                    L"无法申请目录写入权限：" + windows_error(code));
+                set_phase(L"任务尚未启动，可重试或关闭窗口");
+                refresh_controls();
+                return;
+            }
+            if (!request.hProcess) throw std::runtime_error("目录授权程序未返回进程句柄。");
+            pending_job = std::move(job);
+            permission_helper = request.hProcess;
+            set_phase(L"正在准备日志与缓存目录，可取消本次任务");
+            refresh_controls();
+            return;
         }
-        run_log.close();
-        run_log.open(job_directory / L"run.log", std::ios::binary | std::ios::trunc);
-        SetWindowTextW(log_view, L"");
-        log(L"任务目录：" + job_directory.wstring());
-        log(L"模型：" + model_path.wstring());
-        log(L"后端：" + value.backend + L" · whisper · " + wide(value.device));
-        set_phase(L"启动独立推理任务");
-        if (!launch(Kind::worker, {L"--worker", config_path.wstring()})) run_log.close();
+        try {
+            result_directory = job.target.parent_path();
+            add_output_selection(job.config, capabilities, job.config.at("output_name").get<std::string>(),
+                utf8(storage->work_dir().wstring()), utf8(storage->log_dir().wstring()), job.config.at("overwrite").get<bool>(),
+                job.config.value("overwrite_expected_sha256", ""));
+            fs::path config_path = storage->config_path();
+            {
+                std::ofstream stream(config_path, std::ios::binary | std::ios::trunc);
+                stream.exceptions(std::ios::badbit | std::ios::failbit);
+                stream << job.config.dump(2) << '\n';
+            }
+            SetWindowTextW(log_view, L"");
+            log(L"字幕目标：" + job.target.wstring());
+            log(L"日志目录：" + storage->log_dir().wstring());
+            log(L"模型：" + job.model.wstring());
+            log(L"语音组件：" + job.component + L" · " + wide(job.config.at("device").get<std::string>()));
+            set_phase(L"启动独立推理任务");
+            if (launch(Kind::worker, {L"--worker", config_path.wstring()})) {
+                estimate.start(GetTickCount64());
+                SetWindowTextW(timing, estimate.label(GetTickCount64()).c_str());
+            } else {
+                finish_storage(false);
+            }
+        } catch (...) {
+            finish_storage(false);
+            throw;
+        }
     }
 
     void cancel_job() {
+        if (permission_helper) {
+            pending_job.reset();
+            set_phase(L"本次任务已取消，目录准备结束后可继续操作");
+            refresh_controls();
+            return;
+        }
         if (!process.active() || cancelling) return;
         cancelling = true;
+        if (kind == Kind::worker) {
+            estimate.cancel(GetTickCount64());
+            SetWindowTextW(timing, estimate.label(GetTickCount64()).c_str());
+        }
         cancel_deadline = GetTickCount64() + 5000;
         std::wstring error;
         if (!process.request_cancel(error)) log(error);
@@ -821,7 +948,10 @@ private:
                 if (!accepted) capabilities = {};
                 capabilities_checked = capabilities_backend == current_component();
                 set_progress(0);
-                if (accepted && capabilities.custom_whisper_pt) {
+                if (!capabilities.output_options) {
+                    log(L"此语音组件需要更新，才能支持字幕文件名与独立日志。旧版软件仍可继续使用。");
+                    set_phase(L"请在高级设置中选择新版语音组件");
+                } else if (accepted && capabilities.custom_whisper_pt) {
                     log(L"语音组件已就绪，支持直接选择官方 Whisper .pt 文件。");
                     set_phase(video.empty() ? L"选择视频或音频文件" : L"语音组件已就绪");
                 } else if (accepted && !capabilities.whisper_pt) {
@@ -844,6 +974,10 @@ private:
                 return;
             }
             set_progress(done ? 100 : static_cast<int>(SendMessageW(progress, PBM_GETPOS, 0, 0)));
+            if (kind == Kind::worker) {
+                estimate.stop(GetTickCount64());
+                SetWindowTextW(timing, estimate.label(GetTickCount64()).c_str());
+            }
             if (cancelling) {
                 set_phase(forced ? L"任务已强制结束，音频与日志已保留" : L"任务已取消，音频与日志已保留");
                 log(phase);
@@ -862,7 +996,9 @@ private:
                 set_phase(L"后端结果不完整");
                 if (kind == Kind::probe) probe_ok = false;
             }
-            run_log.close();
+            if (kind == Kind::worker && storage) {
+                finish_storage(!cancelling && error_message.empty() && event->exit_code == 0 && done);
+            }
             kind = Kind::none;
             refresh_controls();
             if (close_after_cancel) DestroyWindow(window);
@@ -888,6 +1024,10 @@ private:
             if (stage != phase) { log(stage); diagnostic_logged = false; }
             set_phase(stage);
             set_progress(data.at("percent").get<int>());
+            if (kind == Kind::worker) {
+                estimate.observe(stage, data.at("percent").get<int>(), GetTickCount64());
+                SetWindowTextW(timing, estimate.label(GetTickCount64()).c_str());
+            }
         } else if (type == "probe" && kind == Kind::probe) {
             probe_result(data.at("data"));
         } else if (type == "error") {
@@ -898,6 +1038,8 @@ private:
             if (!result_path.empty()) result_directory = result_path.parent_path();
             done = true;
             log(L"已生成 " + std::to_wstring(data.value("segments", 0)) + L" 条字幕：" + result_path.wstring());
+            if (data.contains("kept_wav") && data["kept_wav"].is_string())
+                log(L"已保留音频：" + wide(data["kept_wav"].get<std::string>()));
             if (data.contains("warnings") && data["warnings"].is_array())
                 for (const auto& warning : data["warnings"]) if (warning.is_string()) log(wide(warning.get<std::string>()));
             if (!cancelling) set_phase(L"字幕已保存，等待后端退出");
@@ -908,9 +1050,24 @@ private:
     }
 
     void status_tick() {
+        if (permission_helper && WaitForSingleObject(permission_helper, 0) == WAIT_OBJECT_0) {
+            DWORD code = ERROR_GEN_FAILURE;
+            GetExitCodeProcess(permission_helper, &code);
+            CloseHandle(permission_helper);
+            permission_helper = nullptr;
+            auto job = std::move(pending_job);
+            pending_job.reset();
+            refresh_controls();
+            if (code == ERROR_SUCCESS && job) launch_prepared_job(std::move(*job), false);
+            else if (code != ERROR_SUCCESS) {
+                log(L"日志目录权限准备失败：" + windows_error(code));
+                set_phase(L"任务尚未启动，可重新申请目录权限");
+            } else set_phase(L"目录准备已结束，本次任务未启动");
+        }
         drain_backend();
         if (!process.active()) return;
         ULONGLONG now = GetTickCount64();
+        if (kind == Kind::worker) SetWindowTextW(timing, estimate.label(now).c_str());
         if (kind == Kind::capabilities && !cancelling && now >= capability_deadline) {
             log(L"语音组件检查超时，正在结束检查。仍可更换组件或使用兼容模式。");
             cancel_job();
@@ -1004,6 +1161,16 @@ private:
             SetWindowTextW(advanced, advanced_open ? L"收起高级设置" : L"高级设置");
             layout();
             break;
+        case OPEN_LOGS: {
+            fs::path folder = storage ? storage->log_dir() : TaskStorage::logs_root();
+            if (!fs::is_directory(folder)) {
+                MessageBoxW(window, L"尚未生成日志。任务启动后会自动创建日志目录。", L"任务日志", MB_OK | MB_ICONINFORMATION);
+                break;
+            }
+            auto code = reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+            if (code <= 32) log(L"无法打开日志目录，Windows 返回 " + std::to_wstring(code));
+            break;
+        }
         case REVEAL:
             if (!result_directory.empty()) {
                 auto code = reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", result_directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
@@ -1081,6 +1248,9 @@ private:
             KillTimer(window, TIMER_LAYOUT_SMOKE);
             process.terminate();
             process.finish();
+            finish_storage(false);
+            if (permission_helper) { CloseHandle(permission_helper); permission_helper = nullptr; }
+            pending_job.reset();
             if (font) DeleteObject(font);
             if (title_font) DeleteObject(title_font);
             font = title_font = nullptr;
@@ -1094,6 +1264,19 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    int early_count = 0;
+    LPWSTR* early_args = CommandLineToArgvW(GetCommandLineW(), &early_count);
+    if (!early_args) return ERROR_NOT_ENOUGH_MEMORY;
+    if (early_count > 1 && wcscmp(early_args[1], L"--prepare-data-dir") == 0) {
+        DWORD code = ERROR_INVALID_PARAMETER;
+        if (early_count == 3) {
+            try { code = storage_override_active() ? ERROR_ACCESS_DENIED : prepare_data_directories_for_user(early_args[2]); }
+            catch (...) { code = ERROR_GEN_FAILURE; }
+        }
+        LocalFree(early_args);
+        return static_cast<int>(code);
+    }
+    LocalFree(early_args);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS};

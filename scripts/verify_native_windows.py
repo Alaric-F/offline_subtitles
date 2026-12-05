@@ -146,7 +146,12 @@ def main():
             assert image.read(2) == b"BM"
         report["checks"]["native_gui_capture"] = {"passed": True}
         gui_report = verify_native_ui(layout, model, video, output / "native-ui", track=2, repeat=2, cancel=True)
-        report["checks"]["native_gui_real_tasks"] = {"passed": gui_report["passed"], "runs": gui_report["runs"]}
+        report["checks"]["native_gui_real_tasks"] = {
+            "passed": gui_report["passed"], "runs": gui_report["runs"],
+            "window_visible_seconds": gui_report["window_visible_seconds"],
+            "component_ready_seconds": gui_report["component_ready_seconds"],
+            "ux_checks": gui_report["checks"],
+        }
         report["automated_checks_passed"] = True
     except Exception as error:
         report["automated_checks_passed"] = False

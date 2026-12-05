@@ -81,7 +81,7 @@ def test_selected_track_offset_survives_nonzero_container_origin(tools, tmp_path
     worker.CANCELLED.clear()
     worker.run_job(dict(video=str(source), output_dir=str(output), model_path=str(model),
                         track=2, language="en", device="cpu", keep_wav=False, markers=[]))
-    text = (output / "subtitles.en.srt").read_text(encoding="utf-8-sig")
+    text = (output / source.with_suffix(".srt").name).read_text(encoding="utf-8-sig")
     assert "00:00:01,250 --> 00:00:01,750" in text
 
 

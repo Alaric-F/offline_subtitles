@@ -42,7 +42,7 @@ void descendant() {
 
 int fixture(const std::wstring& mode) {
     if (mode == L"capabilities" || mode == L"capabilities-fail") {
-        std::cout << R"({"type":"capabilities","protocol_version":1,"recognizers":["whisper"],"model_formats":["pt"],"supports_model_path":true,"device_requests":["auto","cpu","cuda"]})" << '\n' << std::flush;
+        std::cout << R"({"type":"capabilities","protocol_version":1,"recognizers":["whisper"],"model_formats":["pt"],"supports_model_path":true,"supports_output_options":true,"device_requests":["auto","cpu","cuda"]})" << '\n' << std::flush;
         for (int index = 0; index < 3000; ++index) std::cerr << "component log " << index << '\n';
         return mode == L"capabilities" ? 0 : 9;
     }
@@ -128,7 +128,7 @@ void verify_case(HWND window, const std::wstring& mode, std::uint64_t generation
     if (mode == L"happy") {
         require(exit_code == 0 && stderr_seen && fragmented_unicode_seen,
             "normal/fragmented UTF-8/stdout/stderr handling failed");
-    } else if (mode == L"capabilities") require(exit_code == 0 && declared_capabilities.custom_whisper_pt,
+    } else if (mode == L"capabilities") require(exit_code == 0 && declared_capabilities.custom_whisper_pt && declared_capabilities.output_options,
         "capability declaration was lost or not recognized");
     else if (mode == L"capabilities-fail") require(exit_code == 9 && declared_capabilities.recognized,
         "capability declaration followed by failure was not distinguished");

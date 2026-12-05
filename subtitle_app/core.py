@@ -139,5 +139,37 @@ def write_srt(path: Path, content: str) -> None:
         file.write(content)
 
 
+def validate_output_name(name: str) -> str:
+    """Apply Windows filename rules on every host, including Linux tests."""
+    if (not isinstance(name, str) or not name or name in {".", ".."}
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+            or name.endswith((".", " "))):
+        raise ValueError("output_name 必须是 Windows 可用的单个字幕文件名，不能包含路径或非法字符。")
+    stem = name.split(".", 1)[0].rstrip(" .").upper()
+    if (stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)):
+        raise ValueError("output_name 不能使用 Windows 保留文件名。")
+    if len(name.encode("utf-16-le")) // 2 > 255:
+        raise ValueError("output_name 超过 Windows 单个文件名长度限制。")
+    if Path(name).suffix.lower() != ".srt":
+        raise ValueError("output_name 必须以 .srt 结尾。")
+    return name
+
+
+def numbered_path(path: Path, number: int) -> Path:
+    return path if number == 1 else path.with_name(f"{path.stem} ({number}){path.suffix}")
+
+
+def publish_new_file(source: Path, destination: Path) -> None:
+    """Publish a complete, same-filesystem file without replacing anything."""
+    if os.name == "nt":
+        # Windows rename is atomic and rejects an existing destination, including FAT.
+        os.rename(source, destination)
+    else:
+        # POSIX rename would replace an existing destination. A hard link is exclusive.
+        os.link(source, destination)
+        source.unlink()
+
+
 def read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))

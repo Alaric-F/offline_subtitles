@@ -44,14 +44,26 @@ fs::path executable_directory() {
     return fs::path(path).parent_path();
 }
 
-static fs::path settings_path() {
+fs::path app_data_directory() {
+    DWORD needed = GetEnvironmentVariableW(L"SUBTITLE_APP_DATA", nullptr, 0);
+    if (needed) {
+        std::wstring value(needed, L'\0');
+        DWORD length = GetEnvironmentVariableW(L"SUBTITLE_APP_DATA", value.data(), needed);
+        if (!length || length >= needed) throw std::runtime_error("Cannot read SUBTITLE_APP_DATA");
+        value.resize(length);
+        fs::path path(value);
+        if (!path.is_absolute()) throw std::runtime_error("SUBTITLE_APP_DATA must be an absolute directory");
+        return path.lexically_normal();
+    }
     PWSTR raw = nullptr;
     HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &raw);
     if (FAILED(result)) throw std::runtime_error("Cannot locate LocalAppData");
-    fs::path path = fs::path(raw) / L"OfflineSubtitles" / L"settings.json";
+    fs::path path = fs::path(raw) / L"OfflineSubtitles";
     CoTaskMemFree(raw);
     return path;
 }
+
+static fs::path settings_path() { return app_data_directory() / L"settings.json"; }
 
 Settings Settings::load(std::wstring& warning) {
     Settings result;
@@ -74,7 +86,6 @@ Settings Settings::load(std::wstring& warning) {
         parsed.backend = wide(data.value("backend", utf8(result.backend)));
         parsed.model = wide(data.value("model", utf8(result.model)));
         parsed.output = wide(data.value("output", ""));
-        parsed.markers = wide(data.value("markers", utf8(result.markers)));
         parsed.device = data.value("device", "auto");
         parsed.language = data.value("language", "en");
         parsed.keep_wav = data.value("keep_wav", false);
@@ -101,7 +112,7 @@ bool Settings::save(std::wstring& error) const {
         temporary = path;
         temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
         json data{{"schema", 1}, {"backend", utf8(backend)}, {"model", utf8(model)},
-            {"output", utf8(output)}, {"markers", utf8(markers)}, {"device", device},
+            {"output", utf8(output)}, {"device", device},
             {"language", language}, {"keep_wav", keep_wav}};
         {
             std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);

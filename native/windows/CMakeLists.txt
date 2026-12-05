@@ -1,0 +1,59 @@
+cmake_minimum_required(VERSION 3.24)
+project(OfflineSubtitlesNative VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT WIN32)
+  message(FATAL_ERROR "This native host targets Windows 10 and 11.")
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+include(FetchContent)
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+set(JSON_Install OFF CACHE INTERNAL "")
+FetchContent_Declare(nlohmann_json
+  URL https://codeload.github.com/nlohmann/json/tar.gz/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
+  URL_HASH SHA256=0dbc5e40a01ff142e7e68c03e85247a4dcede2f592d12d3677dee3664d17975a
+  DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
+add_executable(offline-subtitles-native WIN32
+  main.cpp process_controller.cpp settings.cpp)
+target_include_directories(offline-subtitles-native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(offline-subtitles-native PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+target_link_libraries(offline-subtitles-native PRIVATE
+  nlohmann_json::nlohmann_json comctl32 comdlg32 shell32 ole32 uuid gdi32)
+if(MSVC)
+  target_compile_options(offline-subtitles-native PRIVATE /W4 /permissive- /utf-8 /EHsc)
+  target_link_options(offline-subtitles-native PRIVATE /MANIFEST:EMBED
+    "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/app.manifest")
+elseif(MINGW)
+  enable_language(RC)
+  target_sources(offline-subtitles-native PRIVATE app.rc)
+  target_compile_options(offline-subtitles-native PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_options(offline-subtitles-native PRIVATE -municode -static)
+endif()
+install(TARGETS offline-subtitles-native RUNTIME DESTINATION .)
+install(FILES "${nlohmann_json_SOURCE_DIR}/LICENSE.MIT"
+  DESTINATION licenses RENAME nlohmann-json-MIT.txt)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE" DESTINATION .)
+
+option(NATIVE_BUILD_TESTS "Build Windows process-protocol regression tests" OFF)
+if(NATIVE_BUILD_TESTS)
+  enable_testing()
+  add_executable(native-process-smoke tests/process_smoke.cpp process_controller.cpp settings.cpp)
+  target_compile_definitions(native-process-smoke PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(native-process-smoke PRIVATE nlohmann_json::nlohmann_json shell32 ole32 uuid)
+  if(MSVC)
+    target_compile_options(native-process-smoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
+  elseif(MINGW)
+    target_link_options(native-process-smoke PRIVATE -municode -static)
+  endif()
+  add_test(NAME native-process-protocol COMMAND native-process-smoke)
+  set_tests_properties(native-process-protocol PROPERTIES TIMEOUT 30)
+endif()

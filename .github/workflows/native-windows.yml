@@ -1,0 +1,68 @@
+name: Native Windows host prototype
+
+on:
+  workflow_dispatch:
+    inputs:
+      free_usage_confirmed:
+        description: 'Confirm sufficient free Actions/storage quota and paid overage disabled'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  native-host:
+    if: ${{ inputs.free_usage_confirmed }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile native host with static C runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S native/windows -B build/native -A x64 -DNATIVE_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Native configuration failed' }
+          cmake --build build/native --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed' }
+          ctest --test-dir build/native -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Native process protocol regression failed' }
+          cmake --install build/native --config Release --prefix artifacts/native-host
+          if ($LASTEXITCODE -ne 0) { throw 'Native host staging failed' }
+      - name: Launch packaged host and record prototype size
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Evidence = New-Item -ItemType Directory -Path artifacts/native-verification -Force
+          $Executable = Get-Item artifacts/native-host/offline-subtitles-native.exe
+          $Screenshot = Join-Path $Evidence.FullName 'gui-smoke.bmp'
+          $Timer = [System.Diagnostics.Stopwatch]::StartNew()
+          $Process = Start-Process -FilePath $Executable.FullName -ArgumentList @('--gui-smoke', $Screenshot) -PassThru
+          if (-not $Process.WaitForExit(30000)) {
+            taskkill /PID $Process.Id /T /F
+            throw 'Native GUI smoke test timed out'
+          }
+          $Timer.Stop()
+          if ($Process.ExitCode -ne 0 -or -not (Test-Path $Screenshot)) { throw 'Native GUI capture failed' }
+          Compress-Archive -Path artifacts/native-host/* -DestinationPath "$Evidence/native-host-only.zip"
+          @{
+            platform = [System.Environment]::OSVersion.VersionString
+            execution = 'Windows packaged native GUI launch and screenshot only'
+            executable_bytes = $Executable.Length
+            executable_sha256 = (Get-FileHash $Executable.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            host_only_zip_bytes = (Get-Item "$Evidence/native-host-only.zip").Length
+            gui_smoke_elapsed_seconds = $Timer.Elapsed.TotalSeconds
+            gui_smoke_passed = $true
+            asr_acceptance = 'NOT_RUN'
+            runtime_and_models_included = $false
+          } | ConvertTo-Json | Set-Content "$Evidence/report.json" -Encoding UTF8
+      - name: Preserve native prototype evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-prototype-evidence
+          path: artifacts/native-verification
+          if-no-files-found: ignore
+          retention-days: 7

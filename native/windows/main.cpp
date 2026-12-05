@@ -1,0 +1,777 @@
+#include "process_controller.h"
+#include "settings.h"
+
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <vector>
+#include <cwctype>
+#include <cctype>
+
+using nlohmann::json;
+
+namespace {
+constexpr UINT_PTR TIMER_STATUS = 1, TIMER_SMOKE = 2;
+enum ControlId {
+    OPEN_MEDIA = 100, BACKEND_EDIT, OPEN_BACKEND, MODEL_EDIT, OPEN_MODEL, TRACK,
+    REPROBE, LANGUAGE, DEVICE, MARKERS, OUTPUT_EDIT, OPEN_FOLDER, KEEP_WAV,
+    GENERATE, CANCEL, REVEAL
+};
+
+std::wstring text(HWND control) {
+    int length = GetWindowTextLengthW(control);
+    std::wstring value(static_cast<size_t>(length) + 1, L'\0');
+    GetWindowTextW(control, value.data(), length + 1);
+    value.resize(length);
+    return value;
+}
+
+std::wstring trim(std::wstring value) {
+    auto blank = [](wchar_t ch) { return std::iswspace(ch) != 0; };
+    value.erase(value.begin(), std::find_if_not(value.begin(), value.end(), blank));
+    value.erase(std::find_if_not(value.rbegin(), value.rend(), blank).base(), value.end());
+    return value;
+}
+
+std::wstring time_label() {
+    SYSTEMTIME value{};
+    GetLocalTime(&value);
+    wchar_t result[16];
+    swprintf_s(result, L"%02u:%02u:%02u", value.wHour, value.wMinute, value.wSecond);
+    return result;
+}
+
+std::wstring choose_file(HWND owner, const wchar_t* title, const wchar_t* filter) {
+    std::wstring buffer(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+    dialog.lpstrTitle = title;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&dialog)) return {};
+    buffer.resize(wcslen(buffer.c_str()));
+    return buffer;
+}
+
+std::wstring choose_folder(HWND owner) {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dialog)))) return {};
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(L"选择字幕输出目录");
+    std::wstring result;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
+}
+
+bool capture_window(HWND window, const fs::path& path) {
+    RECT bounds{};
+    GetWindowRect(window, &bounds);
+    int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    HDC source = GetWindowDC(window);
+    HDC target = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, width, height);
+    if (!source || !target || !bitmap) {
+        if (bitmap) DeleteObject(bitmap);
+        if (target) DeleteDC(target);
+        if (source) ReleaseDC(window, source);
+        return false;
+    }
+    HGDIOBJ previous = SelectObject(target, bitmap);
+    BOOL painted = PrintWindow(window, target, 2 /* PW_RENDERFULLCONTENT */);
+    if (!painted) painted = BitBlt(target, 0, 0, width, height, source, 0, 0, SRCCOPY | CAPTUREBLT);
+    SelectObject(target, previous);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
+    bool ok = painted && GetDIBits(target, bitmap, 0, height, pixels.data(), &info, DIB_RGB_COLORS);
+    if (ok) {
+        BITMAPFILEHEADER header{};
+        header.bfType = 0x4d42;
+        header.bfOffBits = sizeof(header) + sizeof(info.bmiHeader);
+        header.bfSize = header.bfOffBits + static_cast<DWORD>(pixels.size());
+        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        stream.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(info.bmiHeader));
+        stream.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
+        ok = stream.good();
+    }
+    DeleteObject(bitmap);
+    DeleteDC(target);
+    ReleaseDC(window, source);
+    return ok;
+}
+
+struct AudioTrack {
+    int index;
+    std::string language;
+};
+
+class Application {
+public:
+    HWND window = nullptr;
+    fs::path smoke_path;
+    int result = 0;
+
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+        Application* app = reinterpret_cast<Application*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            app = static_cast<Application*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+            app->window = window;
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+        }
+        if (!app) return DefWindowProcW(window, message, wparam, lparam);
+        try { return app->handle(message, wparam, lparam); }
+        catch (const std::exception& ex) {
+            if (message == WM_CREATE) return -1;
+            app->log(L"界面错误：" + wide(ex.what()));
+            app->set_phase(L"操作未完成，详情见日志");
+            return 0;
+        }
+    }
+
+private:
+    HWND title{}, subtitle{}, media{}, media_button{}, backend{}, backend_button{},
+        model{}, model_button{}, tracks{}, reprobe{}, language{}, device{}, markers{},
+        output{}, output_button{}, keep_wav{}, note{}, generate{}, cancel{}, reveal{},
+        status{}, progress{}, log_view{};
+    std::vector<HWND> labels;
+    HFONT font = nullptr, title_font = nullptr;
+    int dpi = 96;
+    bool initialized = false, probe_ok = false, probe_seen = false, done = false,
+        cancelling = false, forced = false, close_after_cancel = false, diagnostic_logged = false;
+    enum class Kind { none, probe, worker } kind = Kind::none;
+    std::uint64_t generation = 0;
+    ULONGLONG last_event = 0, cancel_deadline = 0;
+    std::wstring phase = L"选择视频或音频文件", error_message;
+    fs::path video, job_directory, result_directory;
+    std::vector<AudioTrack> audio_tracks;
+    ProcessController process;
+    std::ofstream run_log;
+
+    int scale(int value) const { return MulDiv(value, dpi, 96); }
+
+    HWND control(const wchar_t* type, const wchar_t* value, DWORD style, int id = 0, DWORD extended = 0) {
+        HWND handle = CreateWindowExW(extended, type, value, WS_CHILD | WS_VISIBLE | style,
+            0, 0, 1, 1, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+            GetModuleHandleW(nullptr), nullptr);
+        if (!handle) throw std::runtime_error("Cannot create Windows control");
+        return handle;
+    }
+
+    void create() {
+        dpi = static_cast<int>(GetDpiForWindow(window));
+        title = control(L"STATIC", L"离线字幕工坊", SS_LEFT);
+        subtitle = control(L"STATIC", L"本地转录 · 中文 / 英文 · 原文 SRT", SS_LEFT);
+        media = control(L"EDIT", L"将视频或音频拖入窗口，或选择本地文件", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+            0, WS_EX_CLIENTEDGE);
+        media_button = control(L"BUTTON", L"选择文件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_MEDIA);
+        for (const auto* label : {L"推理程序", L"模型文件", L"音轨", L"原音语言", L"清理标记", L"输出位置"})
+            labels.push_back(control(L"STATIC", label, SS_LEFT | SS_CENTERIMAGE));
+        backend = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, BACKEND_EDIT, WS_EX_CLIENTEDGE);
+        backend_button = control(L"BUTTON", L"选择后端…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_BACKEND);
+        model = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, MODEL_EDIT, WS_EX_CLIENTEDGE);
+        model_button = control(L"BUTTON", L"选择模型…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_MODEL);
+        tracks = control(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, TRACK);
+        reprobe = control(L"BUTTON", L"读取音轨", BS_PUSHBUTTON | WS_TABSTOP, REPROBE);
+        language = control(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, LANGUAGE);
+        device = control(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, DEVICE);
+        SendMessageW(language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"英语 · 生成英文 SRT"));
+        SendMessageW(language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中文 · 生成中文 SRT"));
+        SendMessageW(device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动 · CUDA 优先"));
+        SendMessageW(device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"CPU"));
+        SendMessageW(device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"NVIDIA CUDA"));
+        markers = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, MARKERS, WS_EX_CLIENTEDGE);
+        output = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, OUTPUT_EDIT, WS_EX_CLIENTEDGE);
+        SendMessageW(output, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"留空时，在源文件旁创建独立任务目录"));
+        output_button = control(L"BUTTON", L"选择目录…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_FOLDER);
+        keep_wav = control(L"BUTTON", L"成功后保留 WAV（16 kHz / 单声道）", BS_AUTOCHECKBOX | WS_TABSTOP, KEEP_WAV);
+        note = control(L"STATIC", L"仅使用本地组件和模型。清理标记用英文分号分隔。失败或取消时保留任务日志和已提取音频。", SS_LEFT);
+        generate = control(L"BUTTON", L"生成字幕", BS_DEFPUSHBUTTON | WS_TABSTOP, GENERATE);
+        cancel = control(L"BUTTON", L"取消任务", BS_PUSHBUTTON | WS_TABSTOP, CANCEL);
+        reveal = control(L"BUTTON", L"打开输出目录", BS_PUSHBUTTON | WS_TABSTOP, REVEAL);
+        status = control(L"STATIC", phase.c_str(), SS_LEFT | SS_CENTERIMAGE);
+        progress = control(PROGRESS_CLASSW, L"", PBS_SMOOTH);
+        SendMessageW(progress, PBM_SETRANGE32, 0, 100);
+        log_view = control(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
+            0, WS_EX_CLIENTEDGE);
+        SendMessageW(log_view, EM_SETLIMITTEXT, 1024 * 1024, 0);
+        set_fonts();
+        std::wstring warning;
+        Settings settings = Settings::load(warning);
+        SetWindowTextW(backend, settings.backend.c_str());
+        SetWindowTextW(model, settings.model.c_str());
+        SetWindowTextW(output, settings.output.c_str());
+        SetWindowTextW(markers, settings.markers.c_str());
+        SendMessageW(language, CB_SETCURSEL, settings.language == "zh" ? 1 : 0, 0);
+        SendMessageW(device, CB_SETCURSEL, settings.device == "cpu" ? 1 : settings.device == "cuda" ? 2 : 0, 0);
+        SendMessageW(keep_wav, BM_SETCHECK, settings.keep_wav ? BST_CHECKED : BST_UNCHECKED, 0);
+        DragAcceptFiles(window, TRUE);
+        initialized = true;
+        refresh_controls();
+        layout();
+        if (!warning.empty()) log(warning);
+        SetTimer(window, TIMER_STATUS, 500, nullptr);
+        if (!smoke_path.empty()) SetTimer(window, TIMER_SMOKE, 700, nullptr);
+    }
+
+    void set_fonts() {
+        HFONT old = font, old_title = title_font;
+        font = CreateFontW(-scale(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        title_font = CreateFontW(-scale(27), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        for (HWND child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(child == title ? title_font : font), TRUE);
+        if (old) DeleteObject(old);
+        if (old_title) DeleteObject(old_title);
+    }
+
+    void layout() {
+        if (!title) return;
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        int width = bounds.right, height = bounds.bottom;
+        int margin = scale(22), gap = scale(10), button = scale(118), label = scale(104), row = scale(32);
+        int available = width - 2 * margin, x = margin + label + gap, field = available - label - gap;
+        auto move = [&](HWND item, int left, int top, int w, int h) { MoveWindow(item, left, top, w, h, TRUE); };
+        int y = margin;
+        move(title, margin, y, available, scale(36)); y += scale(40);
+        move(subtitle, margin, y, available, scale(24)); y += scale(34);
+        move(media, margin, y, available - button - gap, scale(54));
+        move(media_button, width - margin - button, y + scale(10), button, row); y += scale(66);
+        auto field_row = [&](size_t index, HWND field_handle, HWND button_handle) {
+            move(labels[index], margin, y, label, row);
+            move(field_handle, x, y, field - button - gap, row);
+            move(button_handle, width - margin - button, y, button, row);
+            y += row + gap;
+        };
+        field_row(0, backend, backend_button);
+        field_row(1, model, model_button);
+        field_row(2, tracks, reprobe);
+        // Combo boxes need a taller native drop-down rectangle than edit controls.
+        SetWindowPos(tracks, nullptr, 0, 0, field - button - gap, scale(250), SWP_NOMOVE | SWP_NOZORDER);
+        move(labels[3], margin, y, label, row);
+        int first = (field - gap) * 3 / 5;
+        move(language, x, y, first, scale(150));
+        move(device, x + first + gap, y, field - first - gap, scale(180)); y += row + gap;
+        move(labels[4], margin, y, label, row);
+        move(markers, x, y, field, row); y += row + gap;
+        field_row(5, output, output_button);
+        move(keep_wav, x, y, field, scale(28)); y += scale(34);
+        move(note, margin, y, available, scale(38)); y += scale(43);
+        int right_buttons = 2 * button + gap;
+        move(generate, margin, y, available - right_buttons - gap, scale(40));
+        move(cancel, width - margin - right_buttons, y, button, scale(40));
+        move(reveal, width - margin - button, y, button, scale(40)); y += scale(48);
+        move(status, margin, y, available, scale(26)); y += scale(31);
+        move(progress, margin, y, available, scale(18)); y += scale(28);
+        move(log_view, margin, y, available, std::max(scale(65), height - y - margin));
+    }
+
+    Settings settings() const {
+        Settings value;
+        value.backend = trim(text(backend));
+        value.model = trim(text(model));
+        value.output = trim(text(output));
+        value.markers = text(markers);
+        value.language = SendMessageW(language, CB_GETCURSEL, 0, 0) == 1 ? "zh" : "en";
+        LRESULT selection = SendMessageW(device, CB_GETCURSEL, 0, 0);
+        value.device = selection == 1 ? "cpu" : selection == 2 ? "cuda" : "auto";
+        value.keep_wav = SendMessageW(keep_wav, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        return value;
+    }
+
+    void save_settings() {
+        std::wstring error;
+        if (!settings().save(error)) log(error);
+    }
+
+    void log(const std::wstring& value) {
+        if (value.empty()) return;
+        std::wstring line = time_label() + L"  " + value + L"\r\n";
+        int length = GetWindowTextLengthW(log_view);
+        if (length > 900000) {
+            SendMessageW(log_view, EM_SETSEL, 0, 200000);
+            SendMessageW(log_view, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(L""));
+        }
+        SendMessageW(log_view, EM_SETSEL, static_cast<WPARAM>(-1), static_cast<LPARAM>(-1));
+        SendMessageW(log_view, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(line.c_str()));
+        SendMessageW(log_view, EM_SCROLLCARET, 0, 0);
+        if (run_log.is_open()) { run_log << utf8(line); run_log.flush(); }
+    }
+
+    void set_phase(const std::wstring& value) {
+        phase = value;
+        SetWindowTextW(status, phase.c_str());
+    }
+
+    void set_progress(int percent) {
+        SendMessageW(progress, PBM_SETMARQUEE, FALSE, 0);
+        SetWindowLongPtrW(progress, GWL_STYLE, GetWindowLongPtrW(progress, GWL_STYLE) & ~PBS_MARQUEE);
+        SendMessageW(progress, PBM_SETPOS, std::clamp(percent, 0, 100), 0);
+    }
+
+    void refresh_controls() {
+        bool idle = !process.active();
+        for (HWND item : {media_button, backend, backend_button, model, model_button, tracks,
+            reprobe, language, device, markers, output, output_button, keep_wav}) EnableWindow(item, idle);
+        EnableWindow(reprobe, idle && !video.empty());
+        EnableWindow(generate, idle && probe_ok);
+        EnableWindow(cancel, !idle && !cancelling);
+        EnableWindow(reveal, !result_directory.empty());
+    }
+
+    bool validate_backend() {
+        fs::path path(trim(text(backend)));
+        if (path.empty() || !fs::is_regular_file(path)) {
+            MessageBoxW(window, L"找不到推理程序。请选择已安装的 subtitle-worker.exe。运行时不会自动下载组件。",
+                L"缺少离线组件", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+        return true;
+    }
+
+    void open_media(const fs::path& path) {
+        if (process.active()) return;
+        if (!fs::is_regular_file(path)) {
+            MessageBoxW(window, L"请选择可读取的本地视频或音频文件。", L"无法打开", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        video = fs::absolute(path);
+        SetWindowTextW(media, video.c_str());
+        run_log.close();
+        SetWindowTextW(log_view, L"");
+        read_tracks();
+    }
+
+    bool launch(Kind type, const std::vector<std::wstring>& arguments) {
+        if (!validate_backend()) return false;
+        error_message.clear();
+        done = false; cancelling = false; forced = false; diagnostic_logged = false;
+        last_event = GetTickCount64();
+        std::wstring error;
+        ++generation;
+        if (!process.start(window, generation, fs::absolute(fs::path(trim(text(backend)))).wstring(), arguments, error)) {
+            log(error);
+            set_phase(L"后端启动失败");
+            refresh_controls();
+            return false;
+        }
+        kind = type;
+        SetWindowLongPtrW(progress, GWL_STYLE, GetWindowLongPtrW(progress, GWL_STYLE) | PBS_MARQUEE);
+        SendMessageW(progress, PBM_SETMARQUEE, TRUE, 30);
+        refresh_controls();
+        save_settings();
+        return true;
+    }
+
+    void read_tracks() {
+        if (video.empty() || process.active()) return;
+        probe_ok = false; probe_seen = false;
+        audio_tracks.clear();
+        SendMessageW(tracks, CB_RESETCONTENT, 0, 0);
+        set_progress(0);
+        set_phase(L"读取音轨");
+        launch(Kind::probe, {L"--probe", video.wstring()});
+    }
+
+    void suggest_language() {
+        LRESULT index = SendMessageW(tracks, CB_GETCURSEL, 0, 0);
+        if (index < 0 || static_cast<size_t>(index) >= audio_tracks.size()) return;
+        std::string name = audio_tracks[static_cast<size_t>(index)].language;
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (name == "zh" || name == "zho" || name == "chi" || name == "cmn" || name == "zh-cn" || name == "zh-tw")
+            SendMessageW(language, CB_SETCURSEL, 1, 0);
+        else if (name == "en" || name == "eng") SendMessageW(language, CB_SETCURSEL, 0, 0);
+    }
+
+    void probe_result(const json& data) {
+        probe_seen = true;
+        audio_tracks.clear();
+        SendMessageW(tracks, CB_RESETCONTENT, 0, 0);
+        for (const auto& stream : data.value("streams", json::array())) {
+            if (stream.value("codec_type", "") != "audio") continue;
+            AudioTrack track{stream.at("index").get<int>(), ""};
+            std::string track_title;
+            if (stream.contains("tags") && stream["tags"].is_object()) {
+                for (auto item = stream["tags"].begin(); item != stream["tags"].end(); ++item) {
+                    std::string key = item.key();
+                    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                    if (key == "language" && item.value().is_string()) track.language = item.value().get<std::string>();
+                    if (key == "title" && item.value().is_string()) track_title = item.value().get<std::string>();
+                }
+            }
+            std::wstring label = L"#" + std::to_wstring(track.index) + L" · " +
+                (track.language.empty() ? L"语言未标注" : wide(track.language)) + L" · " +
+                wide(stream.value("codec_name", "?")) + L" · " +
+                std::to_wstring(stream.value("channels", 0)) + L" 声道";
+            if (!track_title.empty()) label += L" · " + wide(track_title);
+            SendMessageW(tracks, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            audio_tracks.push_back(track);
+        }
+        probe_ok = !audio_tracks.empty();
+        if (probe_ok) {
+            SendMessageW(tracks, CB_SETCURSEL, 0, 0);
+            suggest_language();
+            log(L"发现 " + std::to_wstring(audio_tracks.size()) + L" 条音轨，请核对原音语言。");
+        } else error_message = L"该文件没有可读取的音轨。";
+    }
+
+    fs::path create_job_directory(const Settings& value) {
+        fs::path base = value.output.empty() ? video.parent_path() : fs::absolute(fs::path(value.output));
+        if (!fs::is_directory(base)) throw std::runtime_error("输出目录不存在，请先选择已有文件夹。");
+        SYSTEMTIME stamp{};
+        GetLocalTime(&stamp);
+        wchar_t prefix[80];
+        swprintf_s(prefix, L"subtitles-%04u%02u%02u-%02u%02u%02u-%03u-%lu",
+            stamp.wYear, stamp.wMonth, stamp.wDay, stamp.wHour, stamp.wMinute, stamp.wSecond,
+            stamp.wMilliseconds, GetCurrentProcessId());
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            fs::path candidate = base / (std::wstring(prefix) + (attempt ? L"-" + std::to_wstring(attempt) : L""));
+            if (fs::create_directory(candidate)) return candidate;
+        }
+        throw std::runtime_error("无法创建唯一任务目录。");
+    }
+
+    void start_job() {
+        if (process.active() || !probe_ok || video.empty()) return;
+        LRESULT index = SendMessageW(tracks, CB_GETCURSEL, 0, 0);
+        if (index < 0 || static_cast<size_t>(index) >= audio_tracks.size()) return;
+        Settings value = settings();
+        if (!validate_backend()) return;
+        fs::path model_path = fs::absolute(fs::path(value.model));
+        if (value.model.empty() || !fs::is_regular_file(model_path)) {
+            MessageBoxW(window, L"请选择本地 Whisper .pt 权重，或受支持后端的 .json 模型描述文件。运行时不会自动下载模型。",
+                L"缺少离线模型", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        std::string model_name = utf8(model_path.stem().wstring());
+        std::wstring extension = model_path.extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+        const std::vector<std::string> legacy_models{"tiny", "base", "small", "medium", "large-v3"};
+        fs::path bundled_model = fs::absolute(fs::path(value.backend)).parent_path() /
+            L"assets/models/whisper" / (wide(model_name) + L".pt");
+        // Legacy workers silently ignore model_path/recognizer. Until capability negotiation
+        // is implemented, only submit an exact bundled path that legacy workers really load.
+        std::error_code equivalent_error;
+        bool same_model = fs::equivalent(model_path, bundled_model, equivalent_error);
+        if (extension != L".pt" || std::find(legacy_models.begin(), legacy_models.end(), model_name) == legacy_models.end() ||
+            equivalent_error || !same_model) {
+            MessageBoxW(window,
+                L"当前后端尚未声明支持自定义模型路径。此预览只允许选择该推理程序目录下 assets\\models\\whisper 中的官方模型。\n\n自定义 .pt 与 ONNX 描述文件需完成后端能力协商后启用，以免旧后端忽略选择并加载其他模型。原文件不会修改。",
+                L"后端尚未支持该模型", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        json clean_markers = json::array();
+        std::wstringstream marker_stream(value.markers);
+        std::wstring item;
+        while (std::getline(marker_stream, item, L';')) if (!(item = trim(item)).empty()) clean_markers.push_back(utf8(item));
+        job_directory = create_job_directory(value);
+        result_directory = job_directory;
+        json config{{"video", utf8(video.wstring())}, {"output_dir", utf8(job_directory.wstring())},
+            {"track", audio_tracks[static_cast<size_t>(index)].index}, {"language", value.language},
+            {"model", model_name},
+            {"device", value.device}, {"markers", clean_markers}, {"keep_wav", value.keep_wav}};
+        fs::path config_path = job_directory / L"job.json";
+        {
+            std::ofstream stream(config_path, std::ios::binary | std::ios::trunc);
+            stream.exceptions(std::ios::badbit | std::ios::failbit);
+            stream << config.dump(2) << '\n';
+        }
+        run_log.close();
+        run_log.open(job_directory / L"run.log", std::ios::binary | std::ios::trunc);
+        SetWindowTextW(log_view, L"");
+        log(L"任务目录：" + job_directory.wstring());
+        log(L"模型：" + model_path.wstring());
+        log(L"后端：" + value.backend + L" · whisper · " + wide(value.device));
+        set_phase(L"启动独立推理任务");
+        if (!launch(Kind::worker, {L"--worker", config_path.wstring()})) run_log.close();
+    }
+
+    void cancel_job() {
+        if (!process.active() || cancelling) return;
+        cancelling = true;
+        cancel_deadline = GetTickCount64() + 5000;
+        std::wstring error;
+        if (!process.request_cancel(error)) log(error);
+        log(L"已请求取消；后端未退出时，将在 5 秒后结束整个任务进程组。");
+        set_phase(L"正在取消任务…");
+        refresh_controls();
+    }
+
+    void process_event(std::unique_ptr<BackendEvent> event) {
+        if (event->generation != generation) return;
+        last_event = GetTickCount64();
+        if (event->kind == BackendEvent::Kind::exited) {
+            process.finish();
+            set_progress(done ? 100 : static_cast<int>(SendMessageW(progress, PBM_GETPOS, 0, 0)));
+            if (cancelling) {
+                set_phase(forced ? L"任务已强制结束，音频与日志已保留" : L"任务已取消，音频与日志已保留");
+                log(phase);
+            } else if (!error_message.empty() || event->exit_code != 0) {
+                if (error_message.empty()) error_message = L"后端异常退出，代码 " + std::to_wstring(event->exit_code);
+                log(L"错误：" + error_message);
+                set_phase(L"处理失败，详情见日志");
+                if (kind == Kind::probe) probe_ok = false;
+            } else if (kind == Kind::probe && probe_ok && probe_seen) {
+                set_phase(L"音轨读取完成，可选择模型并生成字幕");
+            } else if (kind == Kind::worker && done) {
+                set_phase(L"字幕生成完成");
+                set_progress(100);
+            } else {
+                log(L"后端未返回完整结果，请检查日志与后端版本。");
+                set_phase(L"后端结果不完整");
+                if (kind == Kind::probe) probe_ok = false;
+            }
+            run_log.close();
+            kind = Kind::none;
+            refresh_controls();
+            if (close_after_cancel) DestroyWindow(window);
+            return;
+        }
+        if (event->kind == BackendEvent::Kind::stderr_line) {
+            if (!event->text.empty()) log(wide(event->text));
+            return;
+        }
+        json data = json::parse(event->text, nullptr, false);
+        if (data.is_discarded() || !data.is_object()) { log(wide(event->text)); return; }
+        std::string type = data.value("type", "");
+        if (type == "progress" && !cancelling) {
+            std::wstring stage = wide(data.at("stage").get<std::string>());
+            if (stage != phase) { log(stage); diagnostic_logged = false; }
+            set_phase(stage);
+            set_progress(data.at("percent").get<int>());
+        } else if (type == "probe" && kind == Kind::probe) {
+            probe_result(data.at("data"));
+        } else if (type == "error") {
+            error_message = wide(data.at("message").get<std::string>());
+            log(L"错误：" + error_message);
+        } else if (type == "done" && kind == Kind::worker) {
+            fs::path result_path = wide(data.at("output").get<std::string>());
+            if (!result_path.empty()) result_directory = result_path.parent_path();
+            done = true;
+            log(L"已生成 " + std::to_wstring(data.value("segments", 0)) + L" 条字幕：" + result_path.wstring());
+            if (data.contains("warnings") && data["warnings"].is_array())
+                for (const auto& warning : data["warnings"]) if (warning.is_string()) log(wide(warning.get<std::string>()));
+            if (!cancelling) set_phase(L"字幕已保存，等待后端退出");
+        } else if (type == "cancelled") {
+            cancelling = true;
+            cancel_deadline = GetTickCount64() + 5000;
+        } else if (type != "progress") log(wide(event->text));
+    }
+
+    void status_tick() {
+        drain_backend();
+        if (!process.active()) return;
+        ULONGLONG now = GetTickCount64();
+        if (cancelling && !forced && now >= cancel_deadline) {
+            process.terminate();
+            forced = true;
+            log(L"取消等待已超时，已结束任务进程组。");
+            set_phase(L"正在清理已结束的任务…");
+        } else if (!cancelling) {
+            ULONGLONG seconds = (now - last_event) / 1000;
+            if (seconds >= 10) {
+                std::wstring value = phase + L"（已等待 " + std::to_wstring(seconds) + L" 秒，可取消）";
+                SetWindowTextW(status, value.c_str());
+            }
+            if (seconds >= 60 && !diagnostic_logged) {
+                log(L"诊断：后端已有 60 秒没有新输出。当前阶段：" + phase + L"。界面仍可操作，可取消并保留日志。");
+                diagnostic_logged = true;
+            }
+        }
+    }
+
+    void drain_backend() {
+        for (auto& event : process.drain_events()) {
+            try { process_event(std::move(event)); }
+            catch (const std::exception& ex) { log(L"后端事件格式错误：" + wide(ex.what())); }
+        }
+    }
+
+    void command(int id, int notification) {
+        if (id == BACKEND_EDIT && notification == EN_CHANGE && initialized && !process.active()) {
+            probe_ok = false;
+            set_phase(video.empty() ? L"选择视频或音频文件" : L"推理程序已更改，请重新读取音轨");
+            refresh_controls();
+            return;
+        }
+        if (id == TRACK && notification == CBN_SELCHANGE) { suggest_language(); return; }
+        if (notification != BN_CLICKED) return;
+        switch (id) {
+        case OPEN_MEDIA: {
+            auto path = choose_file(window, L"选择视频或音频", L"音视频文件\0*.mp4;*.mkv;*.mov;*.avi;*.webm;*.m4v;*.ts;*.m2ts;*.wmv;*.wav;*.mp3;*.flac;*.m4a;*.ogg\0所有文件\0*.*\0\0");
+            if (!path.empty()) open_media(path);
+            break;
+        }
+        case OPEN_BACKEND: {
+            auto path = choose_file(window, L"选择离线推理程序", L"Windows 程序\0*.exe\0所有文件\0*.*\0\0");
+            if (!path.empty()) {
+                SetWindowTextW(backend, path.c_str());
+                if (trim(text(model)).empty()) {
+                    fs::path bundled = fs::path(path).parent_path() / L"assets/models/whisper/base.pt";
+                    if (fs::is_regular_file(bundled)) SetWindowTextW(model, bundled.c_str());
+                }
+                if (!video.empty()) read_tracks();
+                save_settings();
+            }
+            break;
+        }
+        case OPEN_MODEL: {
+            auto path = choose_file(window, L"选择离线识别模型", L"Whisper 权重或模型描述文件\0*.pt;*.json\0所有文件\0*.*\0\0");
+            if (!path.empty()) { SetWindowTextW(model, path.c_str()); save_settings(); }
+            break;
+        }
+        case OPEN_FOLDER: {
+            auto folder = choose_folder(window);
+            if (!folder.empty()) { SetWindowTextW(output, folder.c_str()); save_settings(); }
+            break;
+        }
+        case REPROBE: read_tracks(); break;
+        case GENERATE: start_job(); break;
+        case CANCEL: cancel_job(); break;
+        case REVEAL:
+            if (!result_directory.empty()) {
+                auto code = reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", result_directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+                if (code <= 32) log(L"无法打开输出目录，Windows 返回 " + std::to_wstring(code));
+            }
+            break;
+        }
+    }
+
+    LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam) {
+        switch (message) {
+        case WM_CREATE: create(); return 0;
+        case WM_SIZE: layout(); return 0;
+        case WM_GETMINMAXINFO: {
+            auto info = reinterpret_cast<MINMAXINFO*>(lparam);
+            info->ptMinTrackSize = {scale(1000), scale(820)};
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            dpi = HIWORD(wparam);
+            set_fonts();
+            RECT* suggested = reinterpret_cast<RECT*>(lparam);
+            SetWindowPos(window, nullptr, suggested->left, suggested->top,
+                suggested->right - suggested->left, suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            layout();
+            return 0;
+        }
+        case WM_COMMAND: command(LOWORD(wparam), HIWORD(wparam)); return 0;
+        case WM_DROPFILES: {
+            HDROP drop = reinterpret_cast<HDROP>(wparam);
+            UINT length = DragQueryFileW(drop, 0, nullptr, 0);
+            std::wstring path(static_cast<size_t>(length) + 1, L'\0');
+            DragQueryFileW(drop, 0, path.data(), length + 1);
+            DragFinish(drop);
+            path.resize(length);
+            if (!path.empty()) open_media(path);
+            return 0;
+        }
+        case WM_BACKEND_EVENT:
+            drain_backend();
+            return 0;
+        case WM_TIMER:
+            if (wparam == TIMER_STATUS) status_tick();
+            else if (wparam == TIMER_SMOKE) {
+                KillTimer(window, TIMER_SMOKE);
+                UpdateWindow(window);
+                result = capture_window(window, smoke_path) ? 0 : 1;
+                DestroyWindow(window);
+            }
+            return 0;
+        case WM_CLOSE:
+            save_settings();
+            if (process.active()) { close_after_cancel = true; cancel_job(); }
+            else DestroyWindow(window);
+            return 0;
+        case WM_DESTROY: {
+            KillTimer(window, TIMER_STATUS);
+            KillTimer(window, TIMER_SMOKE);
+            process.terminate();
+            process.finish();
+            if (font) DeleteObject(font);
+            if (title_font) DeleteObject(title_font);
+            font = title_font = nullptr;
+            PostQuitMessage(result);
+            return 0;
+        }
+        }
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+};
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS};
+    InitCommonControlsEx(&controls);
+    int result = 1;
+    try {
+        Application app;
+        int count = 0;
+        LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (args) {
+            if (count == 3 && std::wstring(args[1]) == L"--gui-smoke") app.smoke_path = fs::absolute(fs::path(args[2]));
+            else if (count != 1) { LocalFree(args); throw std::runtime_error("Usage: offline-subtitles-native.exe [--gui-smoke OUTPUT.bmp]"); }
+            LocalFree(args);
+        }
+        WNDCLASSEXW type{};
+        type.cbSize = sizeof(type);
+        type.hInstance = instance;
+        type.lpfnWndProc = Application::procedure;
+        type.lpszClassName = L"OfflineSubtitlesNativeHost";
+        type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        type.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        if (!RegisterClassExW(&type)) throw std::runtime_error("Cannot register window class");
+        HWND window = CreateWindowExW(0, type.lpszClassName, L"离线字幕工坊 · 原生界面预览",
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1366, 900,
+            nullptr, nullptr, instance, &app);
+        if (!window) throw std::runtime_error("Cannot create application window");
+        ShowWindow(window, app.smoke_path.empty() ? show : SW_SHOWNORMAL);
+        UpdateWindow(window);
+        MSG message{};
+        BOOL received;
+        while ((received = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+            if (!IsDialogMessageW(window, &message)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        result = received == -1 ? 1 : static_cast<int>(message.wParam);
+    } catch (const std::exception& ex) {
+        MessageBoxW(nullptr, wide(ex.what()).c_str(), L"无法启动离线字幕工坊", MB_OK | MB_ICONERROR);
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return result;
+}

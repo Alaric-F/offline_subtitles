@@ -15,6 +15,14 @@ on:
         options:
           - '7z'
           - zip
+      package_kind:
+        description: 'Complete portable archive or lightweight update for a compatible existing installation'
+        type: choice
+        required: true
+        default: full
+        options:
+          - full
+          - update
 permissions:
   contents: read
 concurrency:
@@ -64,7 +72,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Sample preparation failed' }
           python scripts/verify_windows.py --bundle dist/OfflineSubtitles --sample-video artifacts/windows-sample.mkv --track 2 --language en --device cpu
           if ($LASTEXITCODE -ne 0) { throw 'Real video verification failed' }
+      - name: Remove build environment before packaging
+        shell: pwsh
+        run: Remove-Item .venv-win -Recurse -Force
       - name: Package and check archive integrity
+        if: ${{ inputs.package_kind == 'full' }}
         shell: pwsh
         env:
           ARCHIVE_FORMAT: ${{ inputs.archive_format }}
@@ -72,12 +84,57 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:ARCHIVE_FORMAT -notin @('zip', '7z')) { throw 'Unsupported archive format' }
           $SevenZip = (Get-Command 7z -ErrorAction Stop).Source
-          Remove-Item .venv-win -Recurse -Force
           python scripts/package_release.py dist/OfflineSubtitles --format $env:ARCHIVE_FORMAT
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
           $Archive = "dist/OfflineSubtitles-windows-x64.$($env:ARCHIVE_FORMAT)"
           & $SevenZip t $Archive
           if ($LASTEXITCODE -ne 0) { throw 'Archive integrity check failed' }
+      - name: Package and verify lightweight update
+        if: ${{ inputs.package_kind == 'update' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/package_update.py dist/OfflineSubtitles
+          if ($LASTEXITCODE -ne 0) { throw 'Update packaging failed' }
+
+          $BuildEvidence = 'artifacts/update-build-verification'
+          New-Item -ItemType Directory -Path $BuildEvidence | Out-Null
+          Copy-Item -LiteralPath 'dist/OfflineSubtitles/verification' -Destination $BuildEvidence -Recurse
+          Copy-Item -LiteralPath 'dist/OfflineSubtitles/build-environment.txt' -Destination $BuildEvidence
+          Remove-Item -LiteralPath 'dist/OfflineSubtitles' -Recurse -Force
+          python -m pip cache purge
+          if ($LASTEXITCODE -ne 0) { throw 'Local dependency cache cleanup failed' }
+
+          $BaselineDirectory = 'artifacts/update-baseline'
+          gh release download v0.1.0 --repo $env:GITHUB_REPOSITORY --pattern 'OfflineSubtitles-windows-x64.7z.*' --pattern SHA256SUMS --dir $BaselineDirectory
+          if ($LASTEXITCODE -ne 0) { throw 'Released baseline download failed' }
+          $ExpectedHashes = @{}
+          foreach ($Line in Get-Content -LiteralPath "$BaselineDirectory/SHA256SUMS") {
+            $Hash, $Name = $Line -split '  ', 2
+            $ExpectedHashes[$Name] = $Hash
+          }
+          $Parts = @(Get-ChildItem -LiteralPath $BaselineDirectory -Filter 'OfflineSubtitles-windows-x64.7z.???' -File)
+          if ($Parts.Count -ne $ExpectedHashes.Count) { throw 'Released baseline has missing checksum entries or volumes' }
+          foreach ($Part in $Parts) {
+            if ((Get-FileHash -LiteralPath $Part.FullName -Algorithm SHA256).Hash -ne $ExpectedHashes[$Part.Name]) {
+              throw "Released baseline SHA-256 mismatch: $($Part.Name)"
+            }
+          }
+          $SevenZip = (Get-Command 7z -ErrorAction Stop).Source
+          & $SevenZip x "$BaselineDirectory/OfflineSubtitles-windows-x64.7z.001" "-o$BaselineDirectory" -y
+          if ($LASTEXITCODE -ne 0) { throw 'Released baseline extraction failed' }
+          $Parts | Remove-Item -Force
+
+          $UpdateDirectory = 'artifacts/update-package'
+          Expand-Archive -LiteralPath 'dist/OfflineSubtitles-windows-x64-update.zip' -DestinationPath $UpdateDirectory
+          $Installed = (Resolve-Path "$BaselineDirectory/OfflineSubtitles").Path
+          $Destination = Join-Path (Resolve-Path 'dist').Path 'OfflineSubtitles-update-check'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$UpdateDirectory/apply_update.ps1" -InstalledDirectory $Installed -Destination $Destination
+          if ($LASTEXITCODE -ne 0) { throw 'Update reconstruction failed' }
+          python scripts/verify_windows.py --bundle $Destination --sample-video artifacts/windows-sample.mkv --track 2 --language en --device cpu
+          if ($LASTEXITCODE -ne 0) { throw 'Updated bundle verification failed' }
       - name: Preserve build logs and verification results
         if: always()
         uses: actions/upload-artifact@v4
@@ -85,17 +142,31 @@ jobs:
           name: windows-build-evidence
           path: |
             dist/OfflineSubtitles/verification
+            dist/OfflineSubtitles-update-check/verification
             dist/OfflineSubtitles/build-environment.txt
+            artifacts/update-build-verification
             build/portable/warn-portable.txt
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload verified portable archive
+        if: ${{ inputs.package_kind == 'full' }}
         uses: actions/upload-artifact@v4
         with:
           name: OfflineSubtitles-windows-x64
           path: |
             dist/OfflineSubtitles-windows-x64.${{ inputs.archive_format }}
             dist/OfflineSubtitles-windows-x64.${{ inputs.archive_format }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload verified lightweight update
+        if: ${{ inputs.package_kind == 'update' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineSubtitles-windows-x64-update
+          path: |
+            dist/OfflineSubtitles-windows-x64-update.zip
+            dist/OfflineSubtitles-windows-x64-update.zip.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

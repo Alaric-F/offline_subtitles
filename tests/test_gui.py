@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import QApplication
@@ -74,4 +75,22 @@ def test_incomplete_success_protocol_is_an_error(app):
     window.finished(0, QProcess.NormalExit)
     assert '失败' in window.status.text()
     assert window.progress.value() == 0
+    window.close()
+
+
+def test_progress_stages_are_logged_once_with_actual_device(app):
+    window = Window()
+    events = [
+        dict(type='progress', stage='初始化 PyTorch 推理引擎', percent=14),
+        dict(type='progress', stage='语音转录 · cpu', percent=15),
+        dict(type='progress', stage='语音转录 · cpu', percent=16),
+    ]
+    output = b''.join((json.dumps(event) + '\n').encode() for event in events)
+    window.process = SimpleNamespace(readAllStandardOutput=lambda: output)
+    window.read_stdout()
+    assert window.log.toPlainText().count('初始化 PyTorch 推理引擎') == 1
+    assert window.log.toPlainText().count('语音转录 · cpu') == 1
+    assert window.status.text() == '语音转录 · cpu'
+    assert window.progress.value() == 16
+    window.process = None
     window.close()

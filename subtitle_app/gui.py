@@ -227,9 +227,12 @@ class Window(QMainWindow):
                 continue
             kind = event.get("type")
             if kind == "progress" and not self.cancelling:
+                stage = event["stage"]
+                if stage != self.status.text():
+                    self.append_log(f"{datetime.now():%H:%M:%S}  {stage}")
                 self.progress.setRange(0, 100)
                 self.progress.setValue(int(event["percent"]))
-                self.status.setText(event["stage"])
+                self.status.setText(stage)
             elif kind == "probe":
                 tracks, duration = parse_probe(event["data"])
                 for track in tracks:

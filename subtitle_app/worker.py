@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import faulthandler
 import gc
 import hashlib
 import importlib
@@ -86,15 +87,24 @@ def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir:
 
 
 def recognize(wav: Path, model_name: str, language: str, requested_device: str) -> list[Segment]:
-    import torch
-    import whisper
-    import numpy as np
-    torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
-    device = "cuda" if requested_device == "auto" and torch.cuda.is_available() else requested_device
-    if device == "auto":
-        device = "cpu"
-    if device == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA 不可用。请检查 NVIDIA 驱动和 CUDA 版运行库，或选择 CPU。")
+    emit("progress", stage="初始化 PyTorch 推理引擎", percent=14)
+    # Capture a Python stack if native DLL loading or device discovery stalls.
+    # This records diagnostics without terminating a slow initialization.
+    faulthandler.dump_traceback_later(60, repeat=False)
+    try:
+        import torch
+        emit("progress", stage="初始化 Whisper 语音组件", percent=14)
+        import whisper
+        import numpy as np
+        torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+        emit("progress", stage="检测计算设备", percent=14)
+        device = "cuda" if requested_device == "auto" and torch.cuda.is_available() else requested_device
+        if device == "auto":
+            device = "cpu"
+        if device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA 不可用。请检查 NVIDIA 驱动和 CUDA 版运行库，或选择 CPU。")
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     model_path = asset_root() / "models" / "whisper" / f"{model_name}.pt"
     if not model_path.is_file():
         raise FileNotFoundError(f"缺少 Whisper 模型：{model_path}。运行时不会自动下载。")
@@ -119,17 +129,19 @@ def recognize(wav: Path, model_name: str, language: str, requested_device: str) 
             check_cancel()
             result = super().update(n)
             if self.total:
-                emit("progress", stage="语音转录", percent=15 + min(80, int(self.n / self.total * 80)))
+                emit("progress", stage=f"语音转录 · {device}", percent=15 + min(80, int(self.n / self.total * 80)))
             return result
 
     module.tqdm.tqdm = Progress
     try:
+        emit("progress", stage=f"准备音频 · {device}", percent=15)
         # Extraction already produced PCM16/16 kHz/mono. Pass samples directly
         # so official Whisper need not spawn a second ffmpeg console on Windows.
         with wave.open(str(wav), "rb") as file:
             if (file.getnchannels(), file.getsampwidth(), file.getframerate()) != (1, 2, 16000):
                 raise ValueError("提取的 WAV 格式不正确")
             audio = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
+        emit("progress", stage=f"语音转录 · {device}", percent=15)
         with torch.inference_mode():
             result = model.transcribe(audio, language=language, task="transcribe",
                                       fp16=device == "cuda", verbose=False, temperature=0,
@@ -167,6 +179,7 @@ def run_job(config: dict) -> None:
         raise ValueError("所选音轨已不存在，请重新读取视频")
     wav = out / "audio.wav"
     extract(video, track, wav, duration, out)
+    emit("progress", stage="音轨提取完成", percent=14)
     segments = recognize(wav, config["model"], language, config["device"])
     cleaned = [Segment(s.start, s.end, clean_text(s.text, config["markers"])) for s in segments]
     cleaned = [s for s in cleaned if s.text and s.end > s.start]

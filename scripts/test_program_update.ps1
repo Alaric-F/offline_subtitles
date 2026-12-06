@@ -26,14 +26,14 @@ $null = New-Item -ItemType Directory -Path $Update -Force
 Copy-Item "$PSScriptRoot/apply_program_update.ps1" $Update
 try {
     Put "$App/offline-subtitles-native.exe" 'old-ui'
-    Put "$App/backends/qwen3/subtitle-worker.exe" 'same-worker'
+    Put "$App/backends/qwen3/_internal/subtitle_app/worker.py" 'same-worker'
     Put "$App/.components/qwen3-runtime.json" ($Runtime | ConvertTo-Json)
     Put "$App/models/user-model.safetensors" 'protected model'
     Put "$App/backends/qwen3/_internal/runtime.dll" 'protected runtime'
     Put "$App/logs/user.log" 'protected log'
     Put "$Payload/offline-subtitles-native.exe" 'new-ui'
-    Put "$Payload/backends/qwen3/subtitle-worker.exe" 'same-worker'
-    $Files = @(foreach ($Name in @('offline-subtitles-native.exe','backends/qwen3/subtitle-worker.exe')) {
+    Put "$Payload/backends/qwen3/_internal/subtitle_app/worker.py" 'same-worker'
+    $Files = @(foreach ($Name in @('offline-subtitles-native.exe','backends/qwen3/_internal/subtitle_app/worker.py')) {
         @{path=$Name; sha256=(Digest "$Payload/$Name"); size=(Get-Item "$Payload/$Name").Length}
     })
     $Program = @{schema=1; backend='cpu'; runtime_id='wrong-runtime'; files=$Files}
@@ -46,14 +46,14 @@ try {
     RunUpdate -Fail
     Require ((Get-Content "$App/offline-subtitles-native.exe" -Raw) -eq 'old-ui') 'Corrupt update modified the program.'
     Put "$Payload/offline-subtitles-native.exe" 'new-ui'
-    $Before = (Get-Item "$App/backends/qwen3/subtitle-worker.exe").LastWriteTimeUtc
+    $Before = (Get-Item "$App/backends/qwen3/_internal/subtitle_app/worker.py").LastWriteTimeUtc
     # Exclusive locks prove that an ordinary update never reads or copies these
     # large components, including a full integrity scan of installed weights.
     $ModelLock = [IO.File]::Open("$App/models/user-model.safetensors", 'Open', 'Read', 'None')
     $RuntimeLock = [IO.File]::Open("$App/backends/qwen3/_internal/runtime.dll", 'Open', 'Read', 'None')
     try { RunUpdate } finally { $ModelLock.Dispose(); $RuntimeLock.Dispose() }
     Require ((Get-Content "$App/offline-subtitles-native.exe" -Raw) -eq 'new-ui') 'New program was not installed.'
-    Require ((Get-Item "$App/backends/qwen3/subtitle-worker.exe").LastWriteTimeUtc -eq $Before) 'Unchanged worker was replaced.'
+    Require ((Get-Item "$App/backends/qwen3/_internal/subtitle_app/worker.py").LastWriteTimeUtc -eq $Before) 'Unchanged worker was replaced.'
     Require (-not (Test-Path "$App/.updates/program-backup/old/backends")) 'Unchanged worker was backed up.'
     RunUpdate -Rollback
     Require ((Get-Content "$App/offline-subtitles-native.exe" -Raw) -eq 'old-ui') 'Rollback did not restore the program.'

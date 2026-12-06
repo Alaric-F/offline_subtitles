@@ -16,7 +16,7 @@ $Root = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\', '/')
 if (-not (Test-Path -LiteralPath $Root -PathType Container)) { throw 'Program directory does not exist.' }
 
 function SafePath([string]$Base, [string]$Relative) {
-    if ($Relative -notmatch '^(offline-subtitles-native\.exe|LICENSE|NATIVE_DEVELOP\.md|licenses/[A-Za-z0-9_.-]+|backends/qwen3/subtitle-worker\.exe|\.components/qwen3-program\.json)$') {
+    if ($Relative -notmatch '^(offline-subtitles-native\.exe|LICENSE|NATIVE_DEVELOP\.md|licenses/[A-Za-z0-9_.-]+|backends/qwen3/_internal/subtitle_app/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py|\.components/qwen3-program\.json)$') {
         throw 'The update contains an unsupported program path.'
     }
     return Join-Path $Base $Relative
@@ -66,6 +66,10 @@ $Lock = [IO.File]::Open("$Updates/update.lock", 'OpenOrCreate', 'ReadWrite', 'No
 try {
     $Backup = Join-Path $Updates 'program-backup'
     NoLinks $Backup
+    $Executables = @((Join-Path $Root 'offline-subtitles-native.exe'), (Join-Path $Root 'backends/qwen3/subtitle-worker.exe'))
+    foreach ($Process in @(Get-Process -Name offline-subtitles-native,subtitle-worker -ErrorAction SilentlyContinue)) {
+        if ($Process.Path -and $Executables -contains $Process.Path) { throw 'Close the program and its running tasks before updating or rolling back.' }
+    }
     if ($Rollback) {
         $State = Get-Content -LiteralPath "$Backup/journal.json" -Raw | ConvertFrom-Json
         Restore $State

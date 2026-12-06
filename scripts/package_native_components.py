@@ -52,6 +52,7 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
         f'{component}/subtitle-worker.exe',
         f'{component}/assets/manifest.json',
         f'{component}/build-environment.txt',
+        f'{component}/runtime-compatibility.json',
     ):
         path = layout / relative
         if regular_files(path) != [path]:
@@ -71,9 +72,17 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
         if regular_files(document) != [document]:
             raise ValueError(f'Expected a regular document: {document}')
         app_files.append(document)
-    runtime_files = [worker / 'assets/manifest.json', worker / 'build-environment.txt']
+    program_sources = worker / '_internal/subtitle_app'
+    if not program_sources.is_dir():
+        raise ValueError('Application sources must be separate from the frozen runtime')
+    source_files = regular_files(program_sources)
+    if not source_files or any(path.suffix != '.py' for path in source_files):
+        raise ValueError('Only application Python sources belong in the program component')
+    runtime_files = [worker / 'subtitle-worker.exe', worker / 'assets/manifest.json',
+                     worker / 'build-environment.txt', worker / 'runtime-compatibility.json']
     for relative in ('_internal', 'assets/bin', 'licenses'):
-        runtime_files.extend(regular_files(worker / relative))
+        runtime_files.extend(path for path in regular_files(worker / relative)
+                             if not path.is_relative_to(program_sources))
     asset_licenses = worker / 'assets/licenses'
     if os.path.lexists(asset_licenses):
         if not asset_licenses.is_dir():
@@ -82,14 +91,15 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
     # Compatibility is based on the pinned dependency set and frozen layout,
     # not ZIP timestamps or a full rehash of the user's installed libraries.
     environment = sorted(worker.joinpath('build-environment.txt').read_text(encoding='utf-8-sig').splitlines())
-    runtime_id = hashlib.sha256(json.dumps(['windows-cpython311-v1', backend, environment], sort_keys=True).encode()).hexdigest()
+    compatibility = json.loads((worker / 'runtime-compatibility.json').read_text())
+    runtime_id = hashlib.sha256(json.dumps([2, backend, environment, compatibility], sort_keys=True).encode()).hexdigest()
     receipts = layout / '.components'
     check_ancestors(receipts)
     receipts.mkdir(exist_ok=True)
     runtime_receipt = receipts / 'qwen3-runtime.json'
     check_ancestors(runtime_receipt)
     runtime_receipt.write_text(json.dumps({'schema': 1, 'backend': backend, 'runtime_id': runtime_id}) + '\n')
-    program_files = app_files + [worker / 'subtitle-worker.exe']
+    program_files = app_files + source_files
     program_receipt = receipts / 'qwen3-program.json'
     check_ancestors(program_receipt)
     entries = []

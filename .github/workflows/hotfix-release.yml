@@ -75,6 +75,38 @@ jobs:
         if: ${{ !inputs.native_only }}
         shell: pwsh
         run: ./scripts/build_qwen_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/qwen-native
+      - name: Preserve only reusable public component archives in the unpublished draft
+        if: ${{ success() && !inputs.native_only }}
+        shell: pwsh
+        env:
+          PRIVATE_SAMPLE_RELEASE_TAG: ${{ inputs.private_sample_release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Tag = $env:PRIVATE_SAMPLE_RELEASE_TAG
+          $Release = (& gh release view $Tag --repo $env:GITHUB_REPOSITORY --json isDraft,tagName | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0 -or -not $Release.isDraft -or $Release.tagName -ne $Tag) { throw 'An unpublished draft is required' }
+          $Packages = [IO.Path]::GetFullPath('dist/qwen-native/packages')
+          $Manifest = Get-Content "$Packages/native-dev-components.json" -Raw | ConvertFrom-Json
+          $Staging = [IO.Path]::GetFullPath('component-uploads')
+          $null = New-Item -ItemType Directory -Path $Staging -Force
+          $Names = @('native-dev-components.json')
+          foreach ($Component in $Manifest.components) {
+            if ($Component.archive -notmatch '^[A-Za-z0-9_.-]+\.zip$') { throw 'Unexpected component name' }
+            if ((Get-FileHash "$Packages/$($Component.archive)" -Algorithm SHA256).Hash -ne $Component.sha256) { throw 'Component checksum mismatch' }
+            $Names += $Component.archive
+            $Names += $Component.archive + '.sha256'
+          }
+          # This allowlist contains built program/runtime/model archives only.
+          # Never upload a directory, logs, screenshots or private-inputs here.
+          foreach ($Name in $Names) {
+            $Source = Join-Path $Packages $Name
+            $Upload = Join-Path $Staging ($env:GITHUB_RUN_ID + '-' + $Name)
+            Move-Item -LiteralPath $Source -Destination $Upload
+            try {
+              & gh release upload $Tag $Upload --repo $env:GITHUB_REPOSITORY
+              if ($LASTEXITCODE -ne 0) { throw 'Component preservation failed' }
+            } finally { Move-Item -LiteralPath $Upload -Destination $Source }
+          }
       - name: Install host-only private acceptance dependencies
         if: ${{ always() && !inputs.native_only }}
         shell: pwsh
@@ -96,5 +128,5 @@ jobs:
             ./scripts/verify_private_native.ps1 -RestoreOnly
           }
       # Private logs, audio, subtitle text and screenshots are uploaded only by
-      # the script to the still-unpublished draft. No upload-artifact step and
-      # no component upload are allowed in this one-shot workflow.
+      # the script to the still-unpublished draft. No public upload-artifact
+      # step is allowed in this one-shot workflow.

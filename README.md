@@ -2,7 +2,7 @@
 
 Windows 10/11 x64 的离线字幕工具：C++ 浅色界面，官方 **Qwen3-ASR + Qwen3-ForcedAligner**，生成中文或英文原文 SRT。
 
-**当前 Qwen 开发版尚未完成最终 Windows 全片验收，尚未发布。** 历史版本仍可在 [Releases](https://github.com/Alaric-F/offline_subtitles/releases) 查看；构建成功不代表字幕质量已经通过验收。
+**Qwen 当前处于测试阶段，部分字幕的时间戳仍可能提前，根因正在排查。** 可用版本及已知问题以 [Releases](https://github.com/Alaric-F/offline_subtitles/releases) 为准；历史版本保留，构建成功不代表字幕质量已通过验收。
 
 ![Qwen 开发版的 Windows 原生浅色界面](docs/images/qwen3-windows.png)
 
@@ -12,7 +12,7 @@ Windows 10/11 x64 的离线字幕工具：C++ 浅色界面，官方 **Qwen3-ASR 
 2. 选择视频或音频、音轨、原音语言和模型目录。
 3. 字幕默认保存到视频同目录，默认使用视频文件名；可以修改文件名和输出目录。覆盖已有字幕前会询问。
 
-模型直接读取官方 safetensors 原文件，无需转换或量化。默认候选是 Qwen3-ASR-0.6B；也可自行选择兼容的官方 Qwen3-ASR 模型目录。目录布局：
+当前组件使用不带 `-hf` 后缀的官方模型；`-hf` 是另一套 Transformers 原生接口适配，暂不能直接替换。模型直接读取 safetensors 原文件，无需转换或量化。默认模型是 Qwen3-ASR-0.6B；也可自行选择兼容的官方 Qwen3-ASR 模型目录。目录布局：
 
 ```text
 OfflineSubtitlesNative/

@@ -189,9 +189,9 @@ try {
             $Aggregate
         })
     }
-    if ($VerifierExit -ne 0 -or -not $Report.passed) { throw 'Private native GUI verification failed' }
     $Summary.input_preserved = [int]((Get-FileHash -LiteralPath $Audio[0].FullName -Algorithm SHA256).Hash -eq $InputBefore)
     $Summary.model_preserved = [int](((Get-FileHash -LiteralPath (Join-Path $Model 'model.safetensors') -Algorithm SHA256).Hash -eq $ModelBefore) -and ((Get-FileHash -LiteralPath $Aligner -Algorithm SHA256).Hash -eq $AlignerBefore))
+    if ($VerifierExit -ne 0 -or -not $Report.passed) { throw 'Private native GUI verification failed' }
     if (-not $Summary.input_preserved -or -not $Summary.model_preserved) { throw 'Private input or model changed' }
 } catch {
     $Failure = $true

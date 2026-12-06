@@ -11,6 +11,7 @@ struct WorkerCapabilities {
     bool recognized = false;
     bool whisper_pt = false;
     bool custom_whisper_pt = false;
+    bool qwen3_directory = false;
     bool output_options = false;
     bool overwrite_confirmation = false;
     std::vector<std::string> devices;
@@ -28,6 +29,9 @@ struct WorkerCapabilities {
         result.recognized = true;
         result.whisper_pt = contains("recognizers", "whisper") && contains("model_formats", "pt");
         result.custom_whisper_pt = result.whisper_pt &&
+            data.contains("supports_model_path") && data["supports_model_path"].is_boolean() &&
+            data["supports_model_path"].get<bool>();
+        result.qwen3_directory = contains("recognizers", "qwen3") && contains("model_formats", "qwen3-directory") &&
             data.contains("supports_model_path") && data["supports_model_path"].is_boolean() &&
             data["supports_model_path"].get<bool>();
         result.output_options = data.contains("supports_output_options") && data["supports_output_options"].is_boolean() &&
@@ -98,6 +102,11 @@ inline bool legacy_whisper_name(const std::string& name) {
 inline void add_model_selection(nlohmann::json& config, const WorkerCapabilities& capabilities,
     const std::string& model_name, const std::string& absolute_model_utf8) {
     // A custom path is the source of truth. The legacy name is retained only for old clients.
+    if (capabilities.qwen3_directory) {
+        config["recognizer"] = "qwen3";
+        config["model_path"] = absolute_model_utf8;
+        return;
+    }
     config["model"] = legacy_whisper_name(model_name) ? model_name : "base";
     if (capabilities.custom_whisper_pt) {
         config["recognizer"] = "whisper";

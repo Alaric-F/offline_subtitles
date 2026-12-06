@@ -31,9 +31,11 @@ def check_ancestors(path: Path) -> None:
                 raise ValueError(f'Links and reparse points cannot be used: {parent}')
 
 
-def package_components(layout: Path, backend: str, output_dir: Path) -> Path:
+def package_components(layout: Path, backend: str, output_dir: Path, recognizer: str = 'whisper') -> Path:
     if backend not in {'cpu', 'cuda'}:
-        raise ValueError(f'Unsupported Whisper backend: {backend}')
+        raise ValueError(f'Unsupported backend: {backend}')
+    if recognizer not in {'whisper', 'qwen3'}:
+        raise ValueError(f'Unsupported recognizer: {recognizer}')
     layout = Path(os.path.abspath(layout))
     output_dir = Path(os.path.abspath(output_dir))
     check_ancestors(layout)
@@ -42,20 +44,21 @@ def package_components(layout: Path, backend: str, output_dir: Path) -> Path:
         raise ValueError(f'Expected an assembled layout directory: {layout}')
     if output_dir.is_relative_to(layout):
         raise ValueError('Write component archives outside the assembled layout')
-    worker = layout / 'backends/whisper'
+    component = f'backends/{recognizer}'
+    worker = layout / component
     check_ancestors(worker / 'assets')
     for relative in (
         'offline-subtitles-native.exe', 'LICENSE',
-        'backends/whisper/subtitle-worker.exe',
-        'backends/whisper/assets/manifest.json',
-        'backends/whisper/build-environment.txt',
+        f'{component}/subtitle-worker.exe',
+        f'{component}/assets/manifest.json',
+        f'{component}/build-environment.txt',
     ):
         path = layout / relative
         if regular_files(path) != [path]:
             raise ValueError(f'Expected a regular file: {path}')
     for relative in (
-        'licenses', 'backends/whisper/_internal',
-        'backends/whisper/assets/bin', 'backends/whisper/licenses',
+        'licenses', f'{component}/_internal',
+        f'{component}/assets/bin', f'{component}/licenses',
     ):
         path = layout / relative
         if not path.is_dir():
@@ -79,7 +82,7 @@ def package_components(layout: Path, backend: str, output_dir: Path) -> Path:
         backend_files.extend(regular_files(asset_licenses))
     components = [
         ('app', 'offline-subtitles-native-app.zip', app_files),
-        (f'whisper-{backend}-backend', f'whisper-{backend}-backend.zip', backend_files),
+        (f'{recognizer}-{backend}-backend', f'{recognizer}-{backend}-backend.zip', backend_files),
     ]
     models = layout / 'models'
     if os.path.lexists(models):
@@ -87,7 +90,12 @@ def package_components(layout: Path, backend: str, output_dir: Path) -> Path:
             raise ValueError(f'Expected a model directory: {models}')
         model_files = regular_files(models)
         if model_files:
-            components.append(('models', 'whisper-models.zip', model_files))
+            if recognizer == 'qwen3':
+                for directory in sorted((models / 'qwen3').iterdir()):
+                    if directory.is_dir():
+                        components.append((directory.name, directory.name + '.zip', regular_files(directory)))
+            else:
+                components.append(('models', 'whisper-models.zip', model_files))
 
     output_dir.mkdir(parents=True, exist_ok=True)
     check_ancestors(output_dir)
@@ -146,8 +154,9 @@ def main() -> None:
     parser.add_argument('layout', type=Path)
     parser.add_argument('--backend', choices=['cpu', 'cuda'], required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--recognizer', choices=['whisper', 'qwen3'], default='whisper')
     args = parser.parse_args()
-    print(package_components(args.layout, args.backend, args.output_dir))
+    print(package_components(args.layout, args.backend, args.output_dir, args.recognizer))
 
 
 if __name__ == '__main__':

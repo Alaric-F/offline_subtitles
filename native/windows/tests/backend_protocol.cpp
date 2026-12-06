@@ -14,6 +14,17 @@ int main() {
             {"model_formats", {"pt"}}, {"supports_model_path", true}, {"supports_output_options", true},
             {"supports_overwrite_confirmation", true}, {"device_requests", {"cpu"}}};
         auto caps = WorkerCapabilities::parse(data);
+        auto qwen_data = data;
+        qwen_data["recognizers"] = {"qwen3"};
+        qwen_data["model_formats"] = {"qwen3-directory"};
+        auto qwen = WorkerCapabilities::parse(qwen_data);
+        require(qwen.qwen3_directory && !qwen.whisper_pt, "Qwen model directory capability lost");
+        json qwen_job;
+        add_model_selection(qwen_job, qwen, "Qwen3-ASR-0.6B", "D:\\models\\Qwen3-ASR-0.6B");
+        require(qwen_job["recognizer"] == "qwen3" && qwen_job["model_path"] == "D:\\models\\Qwen3-ASR-0.6B",
+            "Qwen selection fell back to Whisper");
+        qwen_data["supports_model_path"] = "true";
+        require(!WorkerCapabilities::parse(qwen_data).qwen3_directory, "String capability was accepted");
         require(caps.custom_whisper_pt && caps.supports_device("cpu") && !caps.supports_device("cuda"),
             "declared model/device capabilities were not respected");
         json config;

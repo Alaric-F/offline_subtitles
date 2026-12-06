@@ -293,7 +293,7 @@ private:
         media = control(L"EDIT", L"将视频或音频拖入窗口，或选择本地文件", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
             0, WS_EX_CLIENTEDGE);
         media_button = control(L"BUTTON", L"选择文件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_MEDIA);
-        for (const auto* label : {L"语音组件", L"Whisper 模型", L"音轨", L"原音语言", L"输出位置", L"字幕文件名"})
+        for (const auto* label : {L"语音组件", L"语音模型", L"音轨", L"原音语言", L"输出位置", L"字幕文件名"})
             labels.push_back(control(L"STATIC", label, SS_LEFT | SS_CENTERIMAGE));
         backend = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, BACKEND_EDIT, WS_EX_CLIENTEDGE);
         backend_button = control(L"BUTTON", L"选择组件…", BS_PUSHBUTTON | WS_TABSTOP, OPEN_BACKEND);
@@ -317,7 +317,7 @@ private:
         filename = control(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, OUTPUT_FILENAME, WS_EX_CLIENTEDGE);
         SendMessageW(filename, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"选择文件后自动填入，可自行修改"));
         keep_wav = control(L"BUTTON", L"成功后保留 WAV（16 kHz / 单声道）", BS_AUTOCHECKBOX | WS_TABSTOP, KEEP_WAV);
-        note = control(L"STATIC", L"原始 Whisper 模型直接读取，全程离线。覆盖同名字幕前会询问，日志与临时音频单独保存。", SS_LEFT);
+        note = control(L"STATIC", L"直接读取本地模型，全程离线。覆盖同名字幕前会询问，日志与临时音频单独保存。", SS_LEFT);
         for (HWND item : {title, subtitle, media, media_button, backend, backend_button, advanced, advanced_note,
             model, model_button, tracks, reprobe, language, device, filename, output, output_button, keep_wav, note})
             SetParent(item, form_panel);
@@ -623,7 +623,7 @@ private:
         for (HWND item : {media_button, backend, backend_button, model, model_button, tracks,
             reprobe, language, device, filename, output, output_button, keep_wav}) EnableWindow(item, idle);
         EnableWindow(reprobe, idle && !video.empty());
-        bool model_ready = idle && capabilities_checked && (!capabilities.recognized || capabilities.whisper_pt);
+        bool model_ready = idle && capabilities_checked && (!capabilities.recognized || capabilities.whisper_pt || capabilities.qwen3_directory);
         EnableWindow(model, model_ready);
         EnableWindow(model_button, model_ready);
         EnableWindow(media_button, idle || kind == Kind::capabilities);
@@ -777,7 +777,18 @@ private:
             return;
         }
         fs::path model_path = fs::absolute(fs::path(value.model));
-        if (value.model.empty() || !fs::is_regular_file(model_path)) {
+        if (capabilities.qwen3_directory) {
+            if (value.model.empty() || !fs::is_regular_file(model_path / L"config.json")) {
+                MessageBoxW(window, L"请选择完整的官方 Qwen3-ASR 模型目录（内含 config.json 和 safetensors 权重）。运行时不会自动下载。",
+                    L"缺少离线模型", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            if (!fs::is_regular_file(model_path.parent_path() / L"Qwen3-ForcedAligner-0.6B/config.json")) {
+                MessageBoxW(window, L"请将官方 Qwen3-ForcedAligner-0.6B 模型目录与所选 ASR 目录放在同一个父目录下。生成字幕需要识别模型和对齐模型。",
+                    L"缺少时间戳对齐模型", MB_OK | MB_ICONWARNING);
+                return;
+            }
+        } else if (value.model.empty() || !fs::is_regular_file(model_path)) {
             MessageBoxW(window, L"请选择已下载的官方 Whisper .pt 权重。运行时不会自动下载模型。",
                 L"缺少离线模型", MB_OK | MB_ICONWARNING);
             return;
@@ -785,12 +796,12 @@ private:
         std::string model_name = utf8(model_path.stem().wstring());
         std::wstring extension = model_path.extension().wstring();
         std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
-        if (extension != L".pt") {
+        if (!capabilities.qwen3_directory && extension != L".pt") {
             MessageBoxW(window, L"当前仅支持直接读取官方 Whisper .pt 权重。暂不支持 JSON 描述文件或其他模型格式。",
                 L"模型格式不支持", MB_OK | MB_ICONWARNING);
             return;
         }
-        if (capabilities.recognized && !capabilities.whisper_pt) {
+        if (capabilities.recognized && !capabilities.whisper_pt && !capabilities.qwen3_directory) {
             MessageBoxW(window, L"所选语音组件不支持官方 Whisper .pt 模型。请更换组件。",
                 L"组件与模型不兼容", MB_OK | MB_ICONWARNING);
             return;
@@ -800,7 +811,7 @@ private:
                 L"计算设备不支持", MB_OK | MB_ICONWARNING);
             return;
         }
-        if (!capabilities.custom_whisper_pt) {
+        if (!capabilities.custom_whisper_pt && !capabilities.qwen3_directory) {
             fs::path bundled_model = fs::absolute(fs::path(value.backend)).parent_path() /
                 L"assets/models/whisper" / (wide(model_name) + L".pt");
             std::error_code equivalent_error;
@@ -951,7 +962,12 @@ private:
                 if (!capabilities.output_options) {
                     log(L"此语音组件需要更新，才能支持字幕文件名与独立日志。旧版软件仍可继续使用。");
                     set_phase(L"请在高级设置中选择新版语音组件");
+                } else if (accepted && capabilities.qwen3_directory) {
+                    log(L"Qwen3 组件已就绪。识别模型与 Qwen3-ForcedAligner-0.6B 放在同一个父目录下。模型依次加载。");
+                    SendMessageW(model, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"选择已下载的官方 Qwen3-ASR 模型目录"));
+                    set_phase(video.empty() ? L"选择视频或音频文件" : L"语音组件已就绪");
                 } else if (accepted && capabilities.custom_whisper_pt) {
+                    SendMessageW(model, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"选择已下载的官方 Whisper .pt 文件"));
                     log(L"语音组件已就绪，支持直接选择官方 Whisper .pt 文件。");
                     set_phase(video.empty() ? L"选择视频或音频文件" : L"语音组件已就绪");
                 } else if (accepted && !capabilities.whisper_pt) {
@@ -962,7 +978,7 @@ private:
                     set_phase(L"可选择随附模型，或在高级设置中更换组件");
                 }
                 bool should_probe = pending_probe && (!cancelling || pending_component) &&
-                    (!capabilities.recognized || capabilities.whisper_pt);
+                    (!capabilities.recognized || capabilities.whisper_pt || capabilities.qwen3_directory);
                 bool should_check = pending_component || !capabilities_checked;
                 pending_probe = should_probe;
                 kind = Kind::none;
@@ -1144,7 +1160,8 @@ private:
         }
         case OPEN_MODEL: {
             if (!capabilities_checked) { check_component(); break; }
-            auto path = choose_file(window, L"选择官方 Whisper 模型", L"Whisper 原始权重 (*.pt)\0*.pt\0所有文件\0*.*\0\0");
+            auto path = capabilities.qwen3_directory ? choose_folder(window) :
+                choose_file(window, L"选择官方 Whisper 模型", L"Whisper 原始权重 (*.pt)\0*.pt\0所有文件\0*.*\0\0");
             if (!path.empty()) { SetWindowTextW(model, path.c_str()); save_settings(); }
             break;
         }

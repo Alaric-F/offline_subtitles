@@ -41,6 +41,8 @@ def digest(path):
 
 
 def fingerprint(path):
+    if Path(path).is_dir():
+        return {str(p.relative_to(path)): fingerprint(p) for p in sorted(Path(path).rglob('*')) if p.is_file()}
     content = digest(path)
     info = Path(path).stat()
     return {'sha256': content, 'size': info.st_size, 'modified_ns': info.st_mtime_ns, 'file_id': info.st_ino}
@@ -279,7 +281,7 @@ def wait_for(predicate, process, timeout, description):
     raise TimeoutError(f'Timed out while {description}')
 
 
-def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, timeout=1800):
+def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, timeout=1800, recognizer='whisper'):
     import psutil
     if repeat < 1:
         raise ValueError('At least one completed recognition run is required')
@@ -293,10 +295,11 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
         directory.mkdir()
     media = media_dir / sample.name
     shutil.copy2(sample, media)
-    settings = data / 'settings.json'
-    settings.write_text(json.dumps({'schema': 1, 'backend': str(layout / 'backends/whisper/subtitle-worker.exe'),
+    settings = data / ('settings-qwen3.json' if recognizer == 'qwen3' else 'settings.json')
+    settings.write_text(json.dumps({'schema': 1, 'backend': str(layout / 'backends' / recognizer / 'subtitle-worker.exe'),
         'model': str(model), 'output': '', 'device': 'cpu', 'language': 'en', 'keep_wav': False}), encoding='utf-8')
-    original, original_model, original_copy = fingerprint(sample), fingerprint(model), fingerprint(media)
+    model_guard = model.parent if recognizer == 'qwen3' else model
+    original, original_model, original_copy = fingerprint(sample), fingerprint(model_guard), fingerprint(media)
     assert original_copy['sha256'] == original['sha256']
     env = os.environ.copy()
     env['SUBTITLE_APP_DATA'] = str(data)
@@ -336,7 +339,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
         wait_for(ready_model_control, process, 30, 'completing component capability discovery')
         report['component_ready_seconds'] = round(time.monotonic() - startup_started, 3)
         report['startup_poll_interval_seconds'] = .1
-        report['component_ready_definition'] = 'Whisper model edit enabled after capability discovery; excludes PyTorch/model weight loading'
+        report['component_ready_definition'] = 'Model edit enabled after capability discovery; excludes inference library/model weight loading'
         generate = wait_for(lambda: ui.control(window, caption='生成字幕'), process, 30, 'creating the Run button')
         stop = wait_for(lambda: ui.control(window, caption='取消任务'), process, 30, 'creating the Cancel button')
         output_edit = wait_for(lambda: ui.control(window, control_id=OUTPUT_EDIT), process, 30, 'creating the output directory edit')
@@ -388,7 +391,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
 
         def assert_preserved():
             assert fingerprint(sample) == original and fingerprint(media) == original_copy, 'Input changed during native GUI processing'
-            assert fingerprint(model) == original_model, 'User model changed during native GUI processing'
+            assert fingerprint(model_guard) == original_model, 'User model changed during native GUI processing'
             for subtitle, before_state in protected_subtitles.items():
                 assert fingerprint(subtitle) == before_state, f'An unrelated or protected subtitle changed: {subtitle}'
 
@@ -457,7 +460,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             assert config['overwrite'] is overwrite and config['device'] == 'cpu'
             assert config['overwrite_expected_sha256'] == (before_target['sha256'] if overwrite else None)
             assert Path(config['model_path']).resolve() == model and 'markers' not in config
-            assert config['recognizer'] == 'whisper'
+            assert config['recognizer'] == recognizer
             log = log_dir / 'run.log'
             peak = 0
             request_time = None
@@ -474,7 +477,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
                     except psutil.NoSuchProcess:
                         pass
                 text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
-                if cancelled and request_time is None and '语音转录' in text:
+                if cancelled and request_time is None and any(stage in text for stage in ('语音转录', 'Qwen3 识别')):
                     ui.click(stop)
                     request_time = time.monotonic()
                 if not eta_observed:
@@ -556,7 +559,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
         finally:
             passed_before_cleanup = report['passed']
             report['checks']['original_input_preserved'] = safe_fingerprint(sample) == original
-            report['checks']['user_model_preserved'] = safe_fingerprint(model) == original_model
+            report['checks']['user_model_preserved'] = safe_fingerprint(model_guard) == original_model
             report['checks']['media_copy_preserved'] = safe_fingerprint(media) == original_copy
             report['passed'] = report['passed'] and all(report['checks'][key] for key in
                 ('original_input_preserved', 'user_model_preserved', 'media_copy_preserved'))
@@ -582,8 +585,10 @@ if __name__ == '__main__':
     parser.add_argument('--track', type=int, default=2)
     parser.add_argument('--repeat', type=int, default=2)
     parser.add_argument('--skip-cancel', action='store_true')
+    parser.add_argument('--recognizer', choices=['whisper', 'qwen3'], default='whisper')
+    parser.add_argument('--timeout', type=int, default=1800)
     args = parser.parse_args()
     if sys.platform != 'win32':
         parser.error('This verification requires Windows')
     print(json.dumps(verify(args.layout, args.model, args.sample, args.output, track=args.track,
-        repeat=args.repeat, cancel=not args.skip_cancel), ensure_ascii=False))
+        repeat=args.repeat, cancel=not args.skip_cancel, recognizer=args.recognizer, timeout=args.timeout), ensure_ascii=False))

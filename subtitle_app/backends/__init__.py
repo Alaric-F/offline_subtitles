@@ -25,8 +25,12 @@ class Translator(Protocol):
                  check_cancel: CancelCallback) -> list[Segment]: ...
 
 
-def get_recognizer(name: str) -> Recognizer:
+def get_recognizer(name: str, *, aligner_path: Path | None = None) -> Recognizer:
+    if name == "qwen3":
+        from functools import partial
+        from .qwen3 import recognize
+        return partial(recognize, aligner_path=aligner_path)
     if name != "whisper":
-        raise ValueError(f"不支持的识别后端：{name}。可用后端：whisper。")
+        raise ValueError(f"不支持的识别后端：{name}。可用后端：qwen3、whisper。")
     from .whisper import recognize
     return recognize

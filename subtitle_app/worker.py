@@ -153,6 +153,11 @@ def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir:
 
 
 def resolve_model_path(config: dict) -> Path:
+    if config.get("recognizer") == "qwen3":
+        from .backends.qwen3 import validate_model
+        if not config.get("model_path"):
+            raise ValueError("请选择已下载的官方 Qwen3-ASR 模型目录。")
+        return validate_model(Path(config["model_path"]))
     if config.get("model_path") is not None:
         model_path = Path(config["model_path"])
         if not model_path.is_absolute():
@@ -246,8 +251,12 @@ def run_job(config: dict) -> None:
     language = config["language"]
     if language not in {"en", "zh"}:
         raise ValueError("不支持的语言或任务")
-    backend = get_recognizer(config.get("recognizer", "whisper"))
+    backend_options = {"aligner_path": Path(config["aligner_path"])} if config.get("aligner_path") else {}
+    backend = get_recognizer(config.get("recognizer", "whisper"), **backend_options)
     model_path = resolve_model_path(config)
+    if config.get("recognizer") == "qwen3":
+        from .backends.qwen3 import ALIGNER_DIRECTORY, validate_model
+        validate_model(backend_options.get("aligner_path", model_path.parent / ALIGNER_DIRECTORY), aligner=True)
     if config["device"] not in {"auto", "cuda", "cpu"}:
         raise ValueError("不支持的设备")
     executable("ffmpeg")
@@ -331,13 +340,14 @@ def self_check(deep: bool = False) -> None:
     emit("self_check", **report)
 
 
-def cli(args: list[str]) -> int:
+def cli(args: list[str], *, default_recognizer: str = "whisper") -> int:
     # The separate console worker has pipe streams when started by QProcess.
     for stream in (sys.stdout, sys.stderr):
         if stream and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     if args and args[0] == "--capabilities":
-        emit("capabilities", protocol_version=1, recognizers=["whisper"], model_formats=["pt"],
+        emit("capabilities", protocol_version=1, recognizers=[default_recognizer],
+             model_formats=["qwen3-directory"] if default_recognizer == "qwen3" else ["pt"],
              supports_model_path=True, supports_output_options=True, supports_overwrite_confirmation=True,
              device_requests=["auto", "cpu", "cuda"])
         return 0
@@ -373,7 +383,11 @@ def cli(args: list[str]) -> int:
                 recognize(audio, model_path, "en", "cpu")
             emit("model_check", model=model_path.name, whisper_inference_completed=True)
         else:
-            run_job(read_json(Path(args[1])))
+            config = read_json(Path(args[1]))
+            config.setdefault("recognizer", default_recognizer)
+            if config["recognizer"] != default_recognizer:
+                raise ValueError("语音组件与所选识别后端不一致，请选择匹配的组件。")
+            run_job(config)
         return 0
     except Cancelled:
         emit("cancelled")

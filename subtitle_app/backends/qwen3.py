@@ -21,6 +21,65 @@ from ..core import Segment
 from .qwen_attention import configure_audio_attention
 
 ALIGNER_DIRECTORY = "Qwen3-ForcedAligner-0.6B"
+ASR_CHUNK_SECONDS = 30
+
+
+class IncompleteRecognition(RuntimeError):
+    """A generation must be retried, never treated as a full transcript."""
+
+
+def repeated_token_tail(tokens) -> bool:
+    """Detect a sustained decoding loop; legitimate short repetitions survive.
+
+    This only requests another recognition attempt. It never deletes words or
+    accepts the prefix of a stopped generation as a transcript.
+    """
+    for width in range(1, 33):
+        repeats = max(6, (96 + width - 1) // width)
+        count = width * repeats
+        if len(tokens) >= count:
+            tail = tokens[-count:]
+            if tail == tail[-width:] * repeats:
+                return True
+    return False
+
+
+def audio_chunks(samples, split, target):
+    """Use SDK boundaries with exact source views and no tiny padded tail."""
+    boundaries = [round(offset * 16000) for _, offset in split(samples, 16000, target)]
+    if (not boundaries or boundaries[0] != 0 or
+            any(a >= b for a, b in zip(boundaries, boundaries[1:] + [len(samples)]))):
+        raise RuntimeError("音频分段未覆盖完整输入，已停止任务。")
+    if len(boundaries) > 1 and len(samples) - boundaries[-1] < 16000:
+        boundaries.pop()
+    return [(samples[start:end], start / 16000)
+            for start, end in zip(boundaries, boundaries[1:] + [len(samples)])]
+
+
+def transcribe_with_retry(chunks, transcribe, split, retry_notice):
+    """Retry failed intervals without dropping samples or changing offsets."""
+    pending = list(chunks)
+    accepted = []
+    while pending:
+        audio, offset = pending.pop(0)
+        try:
+            text = transcribe(audio, offset)
+        except IncompleteRecognition as error:
+            duration = len(audio) / 16000
+            if duration <= 20:
+                raise RuntimeError(
+                    f"音频 {offset:.2f}–{offset + duration:.2f} 秒仍无法完成识别：{error}。"
+                    "已停止任务，未覆盖已有字幕。详情见任务日志。"
+                ) from error
+            target = min(45, max(10, duration / 4))
+            children = [(part, offset + relative) for part, relative in audio_chunks(audio, split, target)]
+            if any(len(part) >= len(audio) for part, _ in children):
+                raise RuntimeError("识别重试无法缩短音频区间，已停止任务。") from error
+            retry_notice(offset, duration, str(error))
+            pending[0:0] = children
+        else:
+            accepted.append((audio, offset, text))
+    return accepted
 
 
 def validate_model(directory: Path, *, aligner: bool = False) -> Path:
@@ -128,7 +187,7 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         import torch
         from transformers import StoppingCriteria, StoppingCriteriaList
         from qwen_asr import Qwen3ASRModel, Qwen3ForcedAligner
-        from qwen_asr.inference.utils import MAX_FORCE_ALIGN_INPUT_SECONDS, split_audio_into_chunks
+        from qwen_asr.inference.utils import split_audio_into_chunks
     finally:
         faulthandler.cancel_dump_traceback_later()
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
@@ -145,7 +204,9 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         samples = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
     if not len(samples):
         raise ValueError("音频为空。")
-    chunks = split_audio_into_chunks(samples, 16000, MAX_FORCE_ALIGN_INPUT_SECONDS)
+    # The real soundtrack loops on a three-minute input but completes with the
+    # SDK's shorter, low-energy boundaries. Every source sample is retained.
+    chunks = audio_chunks(samples, split_audio_into_chunks, ASR_CHUNK_SECONDS)
     total = len(samples) / 16000
     dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device == "cuda" else torch.float32
     kwargs = dict(device_map=device, dtype=dtype,
@@ -165,10 +226,18 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         percent = 2
         prompt_tokens = 0
         started = 0.0
+        loop_detected = False
+        decoded = ""
 
         def __call__(self, input_ids, scores, **kw):
             check_cancel()
             now = time.monotonic()
+            generated = input_ids.shape[1] - self.prompt_tokens
+            if generated >= 96 and generated % 4 == 0:
+                start = max(self.prompt_tokens, input_ids.shape[1] - 192)
+                self.loop_detected = repeated_token_tail(input_ids[0, start:].tolist())
+                if self.loop_detected:
+                    return True
             if now - self.last_report >= 10:
                 # A real decoding step has completed. Keep the current audio
                 # percentage; do not turn token counts into a fake countdown.
@@ -192,26 +261,41 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         def generate(*args, **kw):
             cancellation.prompt_tokens = kw["input_ids"].shape[1]
             cancellation.started = time.monotonic()
+            cancellation.loop_detected = False
             kw["stopping_criteria"] = StoppingCriteriaList([cancellation])
             result = original_generate(*args, **kw)
             check_cancel()
+            if cancellation.loop_detected:
+                raise IncompleteRecognition("模型持续重复输出")
             # Official Qwen3 generate uses these two EOS IDs. A limit-exhausted
             # transcription must not be passed off as a complete subtitle file.
             if any(int(row[-1]) not in (151645, 151643) for row in result.sequences):
-                raise RuntimeError("识别达到输出长度上限，未生成可能截断的字幕。详情见任务日志。")
+                raise IncompleteRecognition("识别达到输出长度上限")
+            # The selected language makes the official model emit plain text.
+            # Preserve that text before the SDK silently collapses repetitions.
+            cancellation.decoded = model.processor.batch_decode(
+                result.sequences[:, cancellation.prompt_tokens:], skip_special_tokens=True,
+                clean_up_tokenization_spaces=False)[0].strip()
             return result
 
         model.model.generate = generate
-        transcripts = []
-        for index, (chunk, offset) in enumerate(chunks):
+        def transcribe(chunk, offset):
             check_cancel()
-            cancellation.stage = f"Qwen3 识别 · {index + 1}/{len(chunks)} · {device}"
+            cancellation.stage = f"Qwen3 识别 · {offset:.0f}/{total:.0f} 秒 · {device}"
             cancellation.percent = 2 + int(offset / total * 68)
             cancellation.last_report = time.monotonic()
             progress(cancellation.stage, cancellation.percent)
             with torch.inference_mode():
-                result = model.transcribe(audio=(chunk, 16000), language=language_name)[0]
-            transcripts.append(result.text)
+                model.transcribe(audio=(chunk, 16000), language=language_name)
+            return cancellation.decoded
+
+        def retry_notice(offset, duration, reason):
+            check_cancel()
+            stage = f"Qwen3 识别 · 重试 {offset:.1f}–{offset + duration:.1f} 秒"
+            progress(stage, cancellation.percent)
+            print(f"{stage}：{reason}；保留全部音频，以更短区间重试。", file=sys.stderr, flush=True)
+
+        transcripts = transcribe_with_retry(chunks, transcribe, split_audio_into_chunks, retry_notice)
         # Remove the bound method reference as well as the SDK wrapper before
         # loading the aligner, otherwise Python keeps the ASR weights resident.
         model.model.generate = original_generate
@@ -224,9 +308,9 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         configure_audio_attention(model.model)
         faulthandler.cancel_dump_traceback_later()
         segments = []
-        for index, ((chunk, offset), text) in enumerate(zip(chunks, transcripts)):
+        for index, (chunk, offset, text) in enumerate(transcripts):
             check_cancel()
-            progress(f"逐词对齐 · {index + 1}/{len(chunks)} · {device}", 71 + int(offset / total * 28))
+            progress(f"逐词对齐 · {index + 1}/{len(transcripts)} · {device}", 71 + int(offset / total * 28))
             if text.strip():
                 with torch.inference_mode():
                     alignment = model.align(audio=(chunk, 16000), text=text, language=language_name)[0]

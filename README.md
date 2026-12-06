@@ -4,6 +4,8 @@ Windows 10/11 x64 的离线字幕工具：C++ 浅色界面，官方 **Qwen3-ASR 
 
 **当前 Qwen 开发版尚未完成最终 Windows 全片验收，尚未发布。** 历史版本仍可在 [Releases](https://github.com/Alaric-F/offline_subtitles/releases) 查看；构建成功不代表字幕质量已经通过验收。
 
+![Qwen 开发版的 Windows 原生浅色界面](docs/images/qwen3-windows.png)
+
 ## 使用方式
 
 1. 安装主程序、一个 CPU 或 CUDA 语音组件，以及识别和对齐模型。

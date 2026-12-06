@@ -466,6 +466,14 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             request_time = None
             eta_observed = False
             deadline = started + timeout
+            # Retain measurements even when the worker fails or times out.
+            # A rejected run must not disappear from the acceptance report.
+            entry = {'cancel': cancelled, 'elapsed_seconds': 0, 'peak_worker_rss_bytes': 0,
+                     'ui_ready_for_repeat': False, 'remaining_children': 0,
+                     'output': str(target), 'ui_terminal_state': '未完成', 'ui_elapsed_label': None,
+                     'eta_observed': False, 'job_config': str(config_path), 'overwrite': overwrite,
+                     'validation_passed': False}
+            report['runs'].append(entry)
             while time.monotonic() < deadline:
                 if process.poll() is not None:
                     raise RuntimeError('Native GUI crashed during recognition')
@@ -482,6 +490,10 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
                     request_time = time.monotonic()
                 if not eta_observed:
                     eta_observed = any('预计剩余约' in value for value in ui.static_texts(window))
+                entry.update(elapsed_seconds=round(time.monotonic() - started, 3),
+                             peak_worker_rss_bytes=peak, eta_observed=eta_observed,
+                             remaining_children=len(children),
+                             ui_ready_for_repeat=bool(ui.user.IsWindowEnabled(generate)))
                 if (ui.user.IsWindowEnabled(generate) and not children
                         and ui.task_status(log_dir / '.task.json') in ('success', 'failed')):
                     break
@@ -489,12 +501,12 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             else:
                 raise TimeoutError('Native GUI task exceeded validation deadline')
             elapsed = time.monotonic() - started
+            labels = ui.static_texts(window)
+            entry['ui_terminal_state'] = next((value for value in labels if value.startswith(
+                ('处理失败', '字幕生成完成', '任务已取消', '任务已强制结束'))), '未知终态')
             state, elapsed_label = terminal(ui, window, cancelled)
-            entry = {'cancel': cancelled, 'elapsed_seconds': round(elapsed, 3), 'peak_worker_rss_bytes': peak,
-                     'ui_ready_for_repeat': bool(ui.user.IsWindowEnabled(generate)),
-                     'remaining_children': len(app.children(recursive=True)), 'output': str(target),
-                     'ui_terminal_state': state, 'ui_elapsed_label': elapsed_label,
-                     'eta_observed': eta_observed, 'job_config': str(config_path), 'overwrite': overwrite}
+            entry.update(elapsed_seconds=round(elapsed, 3), ui_terminal_state=state,
+                         ui_elapsed_label=elapsed_label)
             marker = json.loads((log_dir / '.task.json').read_text(encoding='utf-8'))
             if cancelled:
                 assert request_time is not None, 'Transcription cancellation was not exercised'
@@ -514,7 +526,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
                     assert digest(target) != before_target['sha256'], 'Confirmed overwrite left the sentinel unchanged'
                 entry['subtitle_bytes'] = target.stat().st_size
             assert_preserved()
-            report['runs'].append(entry)
+            entry['validation_passed'] = True
             return target
 
         run(default_target)

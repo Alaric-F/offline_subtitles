@@ -6,11 +6,76 @@ from types import SimpleNamespace
 
 import pytest
 
-from subtitle_app.backends.qwen3 import aligned_subtitles, validate_model
+from subtitle_app.backends.qwen3 import (IncompleteRecognition, aligned_subtitles, audio_chunks,
+    repeated_token_tail, transcribe_with_retry, validate_model)
 
 
 def word(text, start, end):
     return SimpleNamespace(text=text, start_time=start, end_time=end)
+
+
+def test_repetition_guard_keeps_short_repeated_speech_but_stops_a_long_loop():
+    assert not repeated_token_tail([10, 11, 12] * 6)
+    assert not repeated_token_tail(list(range(192)))
+    assert repeated_token_tail([7] * 96)
+    assert repeated_token_tail([10, 11, 12] * 32)
+    assert repeated_token_tail(list(range(32)) * 6)
+    assert not repeated_token_tail([10, 11, 12] * 32 + [99])
+
+
+def test_retry_preserves_all_audio_offsets_and_successful_text_without_a_failed_prefix():
+    import numpy as np
+    audio = np.arange(60 * 16000, dtype=np.float32)
+    attempts, notices = [], []
+
+    def recognize(samples, offset):
+        attempts.append((samples[0], len(samples), offset))
+        if len(samples) > 20 * 16000:
+            raise IncompleteRecognition('loop')
+        return f'complete {offset}'
+
+    def split(samples, sr, target):
+        assert target == 15
+        # Simulate the SDK's padded final chunk: it must not extend our audio.
+        boundaries = [0, 15 * sr, 30 * sr, 45 * sr, len(samples) - 2]
+        parts = [(samples[start:end], start / sr) for start, end in
+                 zip(boundaries, boundaries[1:] + [len(samples)])]
+        parts[-1] = (np.pad(parts[-1][0], (0, 8000)), parts[-1][1])
+        return parts
+
+    result = transcribe_with_retry([(audio, 780)], recognize, split,
+                                  lambda *args: notices.append(args))
+    np.testing.assert_array_equal(np.concatenate([a for a, _, _ in result]), audio)
+    assert [offset for _, offset, _ in result] == [780, 795, 810, 825]
+    assert [text for _, offset, text in result] == [f'complete {offset}' for _, offset, _ in result]
+    assert len(notices) == 1 and len(attempts) == 5
+
+
+def test_original_audio_chunk_boundaries_do_not_omit_overlap_or_pad_samples():
+    import numpy as np
+    samples = np.arange(37 * 16000, dtype=np.float32)
+    def split(audio, sr, target):
+        return [(audio[:29*sr], 0), (audio[29*sr:36*sr + 100], 29),
+                (np.zeros(sr), 36 + 100/sr)]
+    result = audio_chunks(samples, split, 30)
+    assert [offset for _, offset in result] == [0, 29]
+    np.testing.assert_array_equal(np.concatenate([chunk for chunk, _ in result]), samples)
+
+
+def test_unresolved_short_interval_fails_with_exact_location_and_never_returns_partial_text():
+    def fail(*args):
+        raise IncompleteRecognition('loop')
+    with pytest.raises(RuntimeError, match='780.00–790.00'):
+        transcribe_with_retry([(range(160000), 780)], fail, None, None)
+
+
+def test_cancel_is_not_swallowed_or_retried():
+    class Cancelled(Exception):
+        pass
+    def cancel(*args):
+        raise Cancelled()
+    with pytest.raises(Cancelled):
+        transcribe_with_retry([(range(1600000), 0)], cancel, None, None)
 
 
 def test_qwen_capabilities_do_not_initialize_inference():

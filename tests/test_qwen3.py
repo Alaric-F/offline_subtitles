@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from subtitle_app.backends.qwen3 import (IncompleteRecognition, aligned_subtitles, audio_chunks,
-    repeated_token_tail, transcribe_with_retry, validate_model)
+    repeated_token_tail, transcribe_with_retry, validate_model, recoverable_alignment)
 
 
 def word(text, start, end):
@@ -130,6 +130,21 @@ def test_only_one_alignment_grid_cell_may_be_clamped_at_audio_end():
     assert result[0].end == 181
     with pytest.raises(ValueError):
         aligned_subtitles('hello', [word('hello', .8, 1.16)], 180, 1)
+
+
+def test_unlocatable_interval_does_not_abort_other_subtitles_or_invent_a_duration():
+    warnings = []
+    subtitles = recoverable_alignment('before', [word('before', .2, 1)], 0, 2, warnings.append)
+    subtitles += recoverable_alignment('unlocatable', [word('unlocatable', 0, 0)], 2, 30, warnings.append)
+    subtitles += recoverable_alignment('after', [word('after', .5, 1.5)], 32, 2, warnings.append)
+    assert [(s.start, s.end, s.text) for s in subtitles] == [(0.2, 1, 'before'), (32.5, 33.5, 'after')]
+    assert len(warnings) == 1 and '2.00–32.00' in warnings[0] and 'unlocatable' in warnings[0]
+
+
+def test_mismatched_alignment_is_reported_without_publishing_wrong_word_times():
+    warnings = []
+    assert recoverable_alignment('expected', [word('wrong', 0, 1)], 10, 2, warnings.append) == []
+    assert len(warnings) == 1 and 'expected' in warnings[0] and '不一致' in warnings[0]
 
 
 def model_directory(path, aligner=False):

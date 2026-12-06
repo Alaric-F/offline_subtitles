@@ -111,11 +111,28 @@ def test_custom_model_path_uses_selected_backend_and_original_output_pipeline(me
         progress('recognition complete', 100)
         return [Segment(0, 1, 'custom model speech')]
 
-    monkeypatch.setattr(worker, 'get_recognizer', lambda name: backend if name == 'qwen3' else None)
+    monkeypatch.setattr(worker, 'get_recognizer', lambda name, **options: backend if name == 'qwen3' else None)
     worker.run_job(config)
     assert calls == [(model, 'zh', 'cpu')]
     assert 'custom model speech' in (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')
     assert not (out / 'audio.wav').exists()
+
+
+def test_backend_alignment_warning_reaches_completed_job_without_losing_valid_subtitles(media, monkeypatch):
+    tmp, video = media
+    events = []
+    def factory(name, *, on_warning, **options):
+        def backend(*args):
+            on_warning('音频 20–30 秒无法定位，识别原文已保留在日志')
+            return [Segment(0, 1, '已定位的字幕')]
+        return backend
+    monkeypatch.setattr(worker, 'get_recognizer', factory)
+    monkeypatch.setattr(worker, 'emit', lambda kind, **data: events.append(dict(type=kind, **data)))
+    config, out = config_for(tmp, video)
+    worker.run_job(config)
+    assert '已定位的字幕' in (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')
+    assert events[-1]['type'] == 'done'
+    assert events[-1]['warnings'] == ['音频 20–30 秒无法定位，识别原文已保留在日志']
 
 
 def test_cancel_and_failure_do_not_publish_srt(media, monkeypatch):

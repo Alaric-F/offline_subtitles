@@ -317,7 +317,7 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
     def terminal(ui, window, cancelled):
         labels = ui.static_texts(window)
         state = next((value for value in labels if value.startswith(('任务已取消', '任务已强制结束'))), None) if cancelled else \
-            next((value for value in labels if value == '字幕生成完成'), None)
+            next((value for value in labels if value.startswith('字幕生成完成')), None)
         if not state:
             raise AssertionError(f'Native UI did not confirm the expected terminal state: {labels}')
         elapsed = next((value for value in labels if value.startswith('已用 ')), None)

@@ -217,6 +217,7 @@ private:
     std::vector<HWND> labels;
     HFONT font = nullptr, title_font = nullptr;
     int dpi = 96;
+    int warning_count = 0;
     bool initialized = false, probe_ok = false, probe_seen = false, done = false,
         cancelling = false, forced = false, close_after_cancel = false, diagnostic_logged = false;
     bool advanced_open = false, capabilities_checked = false, capabilities_seen = false,
@@ -667,7 +668,7 @@ private:
     bool launch(Kind type, const std::vector<std::wstring>& arguments) {
         if (!validate_backend(type == Kind::capabilities)) return false;
         error_message.clear();
-        done = false; cancelling = false; forced = false; diagnostic_logged = false;
+        done = false; warning_count = 0; cancelling = false; forced = false; diagnostic_logged = false;
         last_event = GetTickCount64();
         std::wstring error;
         ++generation;
@@ -970,7 +971,7 @@ private:
             } else if (kind == Kind::probe && probe_ok && probe_seen) {
                 set_phase(L"音轨读取完成，可选择模型并生成字幕");
             } else if (kind == Kind::worker && done) {
-                set_phase(L"字幕生成完成");
+                set_phase(warning_count ? L"字幕生成完成（有 " + std::to_wstring(warning_count) + L" 条警告，详见日志）" : L"字幕生成完成");
                 set_progress(100);
             } else {
                 log(L"后端未返回完整结果，请检查日志与后端版本。");
@@ -1022,7 +1023,10 @@ private:
             if (data.contains("kept_wav") && data["kept_wav"].is_string())
                 log(L"已保留音频：" + wide(data["kept_wav"].get<std::string>()));
             if (data.contains("warnings") && data["warnings"].is_array())
-                for (const auto& warning : data["warnings"]) if (warning.is_string()) log(wide(warning.get<std::string>()));
+                for (const auto& warning : data["warnings"]) if (warning.is_string()) {
+                    ++warning_count;
+                    log(wide(warning.get<std::string>()));
+                }
             if (!cancelling) set_phase(L"字幕已保存，等待后端退出");
         } else if (type == "cancelled") {
             cancelling = true;

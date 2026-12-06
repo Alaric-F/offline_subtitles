@@ -27,6 +27,8 @@ def download(output: Path) -> None:
             if pending.stat().st_size != expected['bytes'] or actual != expected['sha256']:
                 raise RuntimeError(f'Model download integrity failure: {name}')
             pending.replace(target)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / 'assets/licenses/qwen3-Apache-2.0.txt',
+                        directory / 'LICENSE.txt')
         print(f"Verified official model: {model['repository']}", flush=True)
 
 

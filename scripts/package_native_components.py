@@ -8,6 +8,30 @@ import stat
 import tempfile
 import zipfile
 
+RUNTIME_ARCHIVE_BUDGET = 1_800_000_000
+RELEASE_ASSET_LIMIT = 2_000_000_000
+
+
+def runtime_archive_groups(files: list[Path], budget: int) -> list[list[Path]]:
+    """Independent ZIPs: extract each into one folder, without joining volumes.
+
+    Budget uncompressed bytes plus generous ZIP overhead. This bounds release
+    assets without compressing/copying large CUDA libraries twice.
+    """
+    groups, group, used = [], [], 0
+    for path in files:
+        size = path.stat().st_size + 512 + 4 * len(str(path).encode('utf-8'))
+        if size > budget:
+            raise ValueError(f'Runtime file exceeds the per-archive budget: {path}')
+        if group and used + size > budget:
+            groups.append(group)
+            group, used = [], 0
+        group.append(path)
+        used += size
+    if group:
+        groups.append(group)
+    return groups
+
 
 def regular_files(path: Path) -> list[Path]:
     metadata = path.lstat()
@@ -112,10 +136,11 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
         'runtime_id': runtime_id, 'files': entries}, indent=2) + '\n')
     program_files.append(program_receipt)
     runtime_files.append(runtime_receipt)
-    components = [
-        ('program', f'qwen3-{backend}-program.zip', program_files),
-        ('runtime', f'qwen3-{backend}-runtime.zip', runtime_files),
-    ]
+    components = [('program', f'qwen3-{backend}-program.zip', program_files)]
+    groups = runtime_archive_groups(runtime_files, RUNTIME_ARCHIVE_BUDGET)
+    for index, files in enumerate(groups, 1):
+        suffix = '' if len(groups) == 1 else f'-part{index:02d}'
+        components.append(('runtime' + suffix, f'qwen3-{backend}-runtime{suffix}.zip', files))
     models = layout / 'models'
     if os.path.lexists(models):
         if not models.is_dir():
@@ -157,6 +182,8 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
                         if regular_files(path) != [path]:
                             raise ValueError(f'Component file changed while packaging: {path}')
                         package.write(path, relative)
+                if archive.stat().st_size >= RELEASE_ASSET_LIMIT:
+                    raise ValueError(f'Archive exceeds the release asset limit: {archive_name}')
                 with archive.open('rb') as file:
                     digest = hashlib.file_digest(file, 'sha256').hexdigest()
                 (staged / (archive_name + '.sha256')).write_text(

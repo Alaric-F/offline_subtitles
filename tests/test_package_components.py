@@ -57,3 +57,33 @@ def test_packaging_does_not_overwrite_an_existing_update(layout, tmp_path):
         module.package_components(layout, 'cpu', output)
     assert target.read_bytes() == b'keep existing'
     assert list(output.iterdir()) == [target]
+
+
+def test_large_runtime_extracts_from_independent_archives_without_joining_or_duplicates(layout, tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'RUNTIME_ARCHIVE_BUDGET', 2500)
+    root = layout / 'backends/qwen3/_internal'
+    for i in range(4):
+        (root / f'cuda{i}.dll').write_bytes(bytes([i]) * 1000)
+    manifest = module.package_components(layout, 'cuda', tmp_path / 'archives')
+    data = json.loads(manifest.read_text())
+    parts = [c for c in data['components'] if c['name'].startswith('runtime')]
+    assert len(parts) > 1 and all('-part' in c['archive'] for c in parts)
+    restored = tmp_path / 'restored'
+    names = set()
+    for part in parts:
+        with zipfile.ZipFile(manifest.parent / part['archive']) as package:
+            assert not names.intersection(package.namelist())
+            names.update(package.namelist())
+            package.extractall(restored)
+    for path in (layout / 'backends/qwen3').rglob('*'):
+        if path.is_file() and '_internal/subtitle_app/' not in path.as_posix():
+            assert (restored / path.relative_to(layout)).read_bytes() == path.read_bytes()
+    assert json.loads((restored / '.components/qwen3-runtime.json').read_text())['runtime_id'] == data['runtime_id']
+
+
+def test_single_oversize_runtime_file_is_rejected_before_publishing(layout, tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'RUNTIME_ARCHIVE_BUDGET', 2500)
+    (layout / 'backends/qwen3/_internal/oversize.dll').write_bytes(b'x' * 3000)
+    with pytest.raises(ValueError, match='per-archive budget'):
+        module.package_components(layout, 'cuda', tmp_path / 'archives')
+    assert not (tmp_path / 'archives').exists()

@@ -22,7 +22,7 @@
 
 检查仍在运行时启用 GitHub 原生 auto-merge，让服务器等待必需检查。若首次接管的 PR 已经全部通过，则通过 GitHub 的受保护合并接口提交准确的 `expectedHeadOid`；同样不能绕过 strict 检查。出现新提交、冲突、失败、草稿或关闭状态时不使用旧的成功结果合并。
 
-main 更新后，落后的受管理 PR 会按 `expected_head_sha` 更新分支，再显式 dispatch CI。显式触发是必要的：`GITHUB_TOKEN` 更新分支的 push 事件通常被抑制；部分 GitHub.com 版本会为机器人 PR 事件生成待审批 workflow。补偿流程会显式 dispatch 同一受管理分支的只读 CI，不批准外部 workflow。分支更新冲突时停止，不强推。合并保留 merge commit，便于 develop 长期同步与回退。
+main 更新后，落后的受管理 PR 会按 `expected_head_sha` 更新分支，再显式 dispatch CI。显式触发是必要的：`GITHUB_TOKEN` 更新分支的 push 事件通常被抑制；部分 GitHub.com 版本会为机器人 PR 事件生成待审批 workflow。补偿流程会显式 dispatch 同一受管理分支的只读 CI，不批准外部 workflow。分支更新冲突时停止，不强推。合并保留 merge commit，保留审查历史与回退路径。
 
 每个分支的事件分别排队；另外配置每 15 分钟一次的轻量状态核对（实际调度可能延迟，也可手动运行）。它检查受管理分支的最新 CI 状态，补建遗漏的 PR，并在原生 auto-merge 晚于回调完成时继续更新其余 PR，避免机器人合并未触发 main push 后停滞。没有代码变化时不重复构建组件。
 
@@ -43,6 +43,6 @@ gh api --method POST repos/Alaric-F/offline_subtitles/rulesets \
 
 已有同名规则时应更新原规则，避免重复创建。也可在 GitHub Rulesets 页面配置同样的条件。推荐 ruleset：工作流能通过公开的有效分支规则接口核验 strict 与检查来源；经典 branch protection 的管理读取接口可能不向 Actions token 开放。
 
-首次检查发现仓库 `allow_auto_merge=false`、main 未保护；当前 Codex integration 对 Actions 管理与 branch protection 接口返回 HTTP 403。这是配置权限限制。只有设置实际保存、受信任工作流上线，并通过一次真实 PR → CI → 合并验证后，才能将自动合并标记为已启用。
+2026-12-06 已通过真实 PR #3 验证：机器人创建 PR、启用 auto-merge；失败检查阻止合并，Windows 验收通过后由 GitHub Actions 机器人合入 main。
 
 软件包公开发布、GPU 实机验收和私有长音频验收仍独立进行，不由代码合并成功代替。

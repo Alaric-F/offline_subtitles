@@ -30,7 +30,4 @@ def get_recognizer(name: str, *, aligner_path: Path | None = None) -> Recognizer
         from functools import partial
         from .qwen3 import recognize
         return partial(recognize, aligner_path=aligner_path)
-    if name != "whisper":
-        raise ValueError(f"不支持的识别后端：{name}。可用后端：qwen3、whisper。")
-    from .whisper import recognize
-    return recognize
+    raise ValueError(f"不支持的识别后端：{name}。可用后端：qwen3。")

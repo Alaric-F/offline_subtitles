@@ -22,8 +22,8 @@ def guard(name, *args, **kwargs):
         raise AssertionError('Inference imported during capability check')
     return original(name, *args, **kwargs)
 builtins.__import__ = guard
-sys.argv = ['main_qwen_worker.py', '--capabilities']
-runpy.run_path('main_qwen_worker.py', run_name='__main__')
+sys.argv = ['main_worker.py', '--capabilities']
+runpy.run_path('main_worker.py', run_name='__main__')
 '''
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True, timeout=10)
     data = json.loads(result.stdout)

@@ -30,6 +30,7 @@ OfflineSubtitlesNative/
 ## 文件与更新
 
 - 程序、CPU/CUDA 运行库和两套模型分别打包。普通更新包只含程序文件；解压后运行 `update_program.cmd`，选择原程序目录。更新只校验并备份变化的程序文件，不扫描或复制模型。回退可运行 `update_program.cmd -Rollback`。
+- 较大的 CUDA 组件按文件分成多个 `runtime-partXX.zip`，全部解压到同一程序目录即可，不需要先合并分卷；这些运行库只在首次安装或依赖升级时下载。
 - 设置保存在 `%LOCALAPPDATA%\OfflineSubtitles\settings-qwen3.json`。
 - 日志位于程序目录 `logs`，保留 3 天、总量最多 50 MiB；正在运行的任务不参与清理。
 - 临时音频位于 `cache`，成功后默认删除；失败或取消时保留用于诊断。

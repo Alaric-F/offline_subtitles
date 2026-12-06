@@ -8,3 +8,8 @@ librosa==0.11.0
 soundfile==0.13.1
 nagisa==0.2.11
 soynlp==0.0.493
+# Pin the native audio/scientific stack together with the freezing toolchain.
+scipy==1.15.3
+scikit-learn==1.6.1
+numba==0.61.2
+llvmlite==0.44.0

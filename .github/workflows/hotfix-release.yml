@@ -1,4 +1,5 @@
-name: Build and validate the compact Windows hotfix
+# Temporary private acceptance branch only; do not merge this workflow into main.
+name: Private Qwen3 Windows acceptance
 on:
   workflow_dispatch:
     inputs:
@@ -7,50 +8,56 @@ on:
         type: boolean
         required: true
         default: false
+      native_only:
+        description: 'Run only native C++ regressions without model or backend installation'
+        type: boolean
+        required: true
+        default: false
       private_sample_release_tag:
-        description: 'Optional unpublished draft containing encrypted private validation metadata'
-        required: false
+        description: 'Unpublished draft containing encrypted private validation metadata'
+        required: true
         default: ''
       private_sample_language:
-        description: 'Language of the private audio'
+        description: 'Language of private audio (native GUI verifier currently requires en)'
         type: choice
         default: en
-        options:
-          - en
-          - zh
+        options: [en, zh]
 permissions:
   contents: write
 concurrency:
-  group: windows-hotfix-${{ github.ref }}
+  group: private-qwen3-native-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   validate:
-    if: ${{ inputs.free_usage_confirmed }}
+    if: ${{ github.ref == 'refs/heads/validation/qwen3-native' && !github.event.repository.private && inputs.free_usage_confirmed }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       PYTHONUTF8: '1'
+      PIP_NO_CACHE_DIR: '1'
       GH_TOKEN: ${{ github.token }}
       FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
       FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
     steps:
       - uses: actions/checkout@v4
-      - name: Verify the installer and rollback on small Windows fixtures
-        shell: pwsh
-        run: |
-          ./scripts/test_hotfix_smoke.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Installer preflight failed' }
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           architecture: x64
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
-            requirements-validation.txt
-            scripts/build_windows.ps1
-      - name: Fetch and verify Windows FFmpeg
+      - name: Check native C++ regressions only
+        if: inputs.native_only
+        shell: pwsh
+        run: |
+          cmake -S native/windows -B build/native-probe -A x64 -DNATIVE_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Native configure failed' }
+          cmake --build build/native-probe --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+          ctest --test-dir build/native-probe -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Native CTest failed' }
+      - name: Fetch checksum-pinned Windows FFmpeg
+        if: ${{ !inputs.native_only }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -60,76 +67,34 @@ jobs:
           Remove-Item ffmpeg.zip
           $Binary = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           $License = Get-ChildItem ffmpeg-dist -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING)' } | Select-Object -First 1
-          if (-not $Binary -or -not $License) { throw 'Missing FFmpeg components or license' }
+          if (-not $Binary -or -not $License) { throw 'Missing FFmpeg executable or license' }
           "FFMPEG_DIR=$($Binary.Directory.FullName)" | Out-File $env:GITHUB_ENV -Append
           "FFMPEG_LICENSE=$($License.FullName)" | Out-File $env:GITHUB_ENV -Append
-      - name: Build the CUDA-capable frozen application
+          $Binary.Directory.FullName | Out-File $env:GITHUB_PATH -Append
+      - name: Build CPU components and exercise public real GUI tasks twice plus cancellation
+        if: ${{ !inputs.native_only }}
         shell: pwsh
-        run: ./scripts/build_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE
-      - name: Install host validation tools
+        run: ./scripts/build_qwen_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/qwen-native
+      - name: Install host-only private acceptance dependencies
+        if: ${{ always() && !inputs.native_only }}
         shell: pwsh
         run: |
           python -m pip install -r requirements-validation.txt cryptography==46.0.3
           if ($LASTEXITCODE -ne 0) { throw 'Host validation dependencies failed' }
-      - name: Enable runner firewall profiles for offline worker checks
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path public-evidence -Force | Out-Null
-          Get-NetFirewallProfile -PolicyStore PersistentStore | Select-Object Name, @{Name='Enabled'; Expression={[string]$_.Enabled}} | ConvertTo-Json | Set-Content public-evidence/firewall-before.json -Encoding UTF8
-          Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True
-      - name: Verify the public fixture twice and cancel an active job
-        shell: pwsh
-        run: |
-          python scripts/prepare_test_video.py --ffmpeg dist/OfflineSubtitles/assets/bin/ffmpeg.exe --output artifacts/windows-sample.mkv
-          if ($LASTEXITCODE -ne 0) { throw 'Public fixture preparation failed' }
-          python scripts/verify_windows.py --bundle dist/OfflineSubtitles --sample-video artifacts/windows-sample.mkv --track 2 --language en --device cpu --repeat-sample 2 --cancel-check --block-network
-          if ($LASTEXITCODE -ne 0) { throw 'Public fixture verification failed' }
-      - name: Package and validate both installed baselines
+      - name: Verify private full audio through the native GUI with outbound worker traffic blocked
+        if: ${{ always() && !inputs.native_only }}
         shell: pwsh
         env:
           PRIVATE_SAMPLE_RELEASE_TAG: ${{ inputs.private_sample_release_tag }}
           PRIVATE_SAMPLE_LANGUAGE: ${{ inputs.private_sample_language }}
-        run: ./scripts/validate_hotfix_release.ps1 -PrivateSampleReleaseTag $env:PRIVATE_SAMPLE_RELEASE_TAG -PrivateSampleLanguage $env:PRIVATE_SAMPLE_LANGUAGE
-      - name: Restore runner firewall profiles
-        if: always()
+        run: ./scripts/verify_private_native.ps1 -PrivateSampleReleaseTag $env:PRIVATE_SAMPLE_RELEASE_TAG -PrivateSampleLanguage $env:PRIVATE_SAMPLE_LANGUAGE
+      - name: Restore any remaining private acceptance firewall changes
+        if: ${{ always() && !inputs.native_only }}
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path -LiteralPath public-evidence/firewall-before.json) {
-            $Profiles = Get-Content -LiteralPath public-evidence/firewall-before.json -Raw | ConvertFrom-Json
-            $Errors = @()
-            foreach ($Profile in $Profiles) {
-              try {
-                Set-NetFirewallProfile -Profile $Profile.Name -Enabled $Profile.Enabled
-                if ([string](Get-NetFirewallProfile -PolicyStore PersistentStore -Name $Profile.Name).Enabled -ne $Profile.Enabled) { throw 'Firewall profile restoration mismatch' }
-              } catch { $Errors += $_.Exception.Message }
-            }
-            Get-NetFirewallProfile -PolicyStore PersistentStore | Select-Object Name, @{Name='Enabled'; Expression={[string]$_.Enabled}} | ConvertTo-Json | Set-Content public-evidence/firewall-after.json -Encoding UTF8
-            if ($Errors.Count) { throw ($Errors -join '; ') }
+          if (Test-Path -LiteralPath private-results/firewall-state.json) {
+            ./scripts/verify_private_native.ps1 -RestoreOnly
           }
-      - name: Upload verified hotfix to the existing draft
-        shell: pwsh
-        run: |
-          $Draft = gh release view v0.1.1 --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft
-          if ($LASTEXITCODE -ne 0 -or $Draft -ne 'true') { throw 'Hotfix destination must remain a draft release' }
-          gh release upload v0.1.1 dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip.sha256 --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Draft hotfix upload failed' }
-      - name: Preserve public fixture evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-hotfix-evidence
-          path: public-evidence
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Preserve the verified compact hotfix
-        uses: actions/upload-artifact@v4
-        with:
-          name: OfflineSubtitles-windows-x64-hotfix
-          path: |
-            dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip
-            dist/hotfix/OfflineSubtitles-windows-x64-hotfix.zip.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+      # Private logs, audio, subtitle text and screenshots are uploaded only by
+      # the script to the still-unpublished draft. No upload-artifact step and
+      # no component upload are allowed in this one-shot workflow.

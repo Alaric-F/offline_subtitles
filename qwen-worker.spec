@@ -1,4 +1,8 @@
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
+from pathlib import Path
+import hashlib
+import json
+import sys
 
 datas, binaries, hiddenimports = [], [], []
 hiddenimports += ['six']  # Imported inside nagisa_utils' compiled extension.
@@ -24,8 +28,18 @@ analysis = Analysis(
               'tensorflow', 'jax', 'torchvision', 'torchaudio', 'vllm', 'gradio', 'flask',
               'qwen_asr.cli', 'qwen_asr.core.vllm_backend'],
     noarchive=False,
-    module_collection_mode={'transformers': 'py'},
+    # Keep application adapters separate from the large frozen dependency PYZ.
+    # Normal source fixes then replace kilobytes without redownloading PyTorch.
+    module_collection_mode={'transformers': 'py', 'subtitle_app': 'py'},
 )
+compatibility = Path(SPECPATH) / 'build/qwen-runtime-compatibility.json'
+compatibility.parent.mkdir(parents=True, exist_ok=True)
+compatibility.write_text(json.dumps({
+    'python': sys.version,
+    'entrypoint': hashlib.sha256((Path(SPECPATH) / 'main_worker.py').read_bytes()).hexdigest(),
+    'spec': hashlib.sha256(Path(SPEC).read_bytes()).hexdigest(),
+    'modules': sorted(name for name, *_ in analysis.pure if not name.startswith('subtitle_app')),
+}, sort_keys=True) + '\n')
 archive = PYZ(analysis.pure)
 worker = EXE(archive, analysis.scripts, [], exclude_binaries=True, name='subtitle-worker',
              debug=False, strip=False, upx=False, console=True)

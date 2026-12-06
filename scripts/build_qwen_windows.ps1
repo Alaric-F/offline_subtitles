@@ -42,6 +42,7 @@ Checked $Python @('scripts/download_qwen_models.py','--output',$Models)
 Checked $Python @('-m','PyInstaller','--noconfirm','--clean','--distpath','build/qwen-frozen','--workpath','build/qwen-pyinstaller','qwen-worker.spec')
 $null = New-Item -ItemType Directory -Path (Split-Path -Parent $Worker) -Force
 Move-Item build/qwen-frozen/subtitle-worker $Worker
+Copy-Item build/qwen-runtime-compatibility.json "$Worker/runtime-compatibility.json"
 $Assets = Join-Path $Worker 'assets'
 $null = New-Item -ItemType Directory -Path "$Assets/bin","$Assets/licenses/ffmpeg" -Force
 foreach ($Name in @('ffmpeg.exe','ffprobe.exe')) { Copy-Item (Join-Path $FfmpegDirectory $Name) "$Assets/bin/$Name" }

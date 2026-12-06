@@ -15,14 +15,15 @@ def layout(tmp_path):
     root = tmp_path / 'app'
     files = ['offline-subtitles-native.exe', 'LICENSE', 'licenses/nlohmann.txt',
              'backends/qwen3/subtitle-worker.exe', 'backends/qwen3/assets/manifest.json',
-             'backends/qwen3/build-environment.txt', 'backends/qwen3/_internal/runtime.dll',
+             'backends/qwen3/build-environment.txt', 'backends/qwen3/runtime-compatibility.json',
+             'backends/qwen3/_internal/subtitle_app/worker.py', 'backends/qwen3/_internal/runtime.dll',
              'backends/qwen3/assets/bin/ffmpeg.exe', 'backends/qwen3/licenses/torch.txt',
              'models/qwen3/Qwen3-ASR-0.6B/model.safetensors',
              'models/qwen3/Qwen3-ForcedAligner-0.6B/model.safetensors']
     for name in files:
         p = root / name
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(name)
+        p.write_text('{}' if name.endswith('compatibility.json') else name)
     return root
 
 
@@ -31,13 +32,15 @@ def test_program_update_excludes_runtime_models_and_preserves_runtime_identity(l
     result = json.loads(manifest.read_text())
     with zipfile.ZipFile(manifest.parent / 'qwen3-cpu-program-update.zip') as package:
         names = package.namelist()
-        assert 'payload/backends/qwen3/subtitle-worker.exe' in names
+        assert 'payload/backends/qwen3/_internal/subtitle_app/worker.py' in names
+        assert 'payload/backends/qwen3/subtitle-worker.exe' not in names
         assert 'apply_program_update.ps1' in names
-        assert not any('/models/' in name or '/_internal/' in name or '/assets/bin/' in name for name in names)
+        assert not any('/models/' in name or '/runtime.dll' in name or '/assets/bin/' in name for name in names)
     with zipfile.ZipFile(manifest.parent / 'qwen3-cpu-runtime.zip') as package:
         assert 'backends/qwen3/_internal/runtime.dll' in package.namelist()
-        assert 'backends/qwen3/subtitle-worker.exe' not in package.namelist()
-    (layout / 'backends/qwen3/subtitle-worker.exe').write_text('new program code')
+        assert 'backends/qwen3/subtitle-worker.exe' in package.namelist()
+        assert 'backends/qwen3/_internal/subtitle_app/worker.py' not in package.namelist()
+    (layout / 'backends/qwen3/_internal/subtitle_app/worker.py').write_text('new program code')
     next_result = json.loads(module.package_components(layout, 'cpu', tmp_path / 'next').read_text())
     assert next_result['runtime_id'] == result['runtime_id']
     (layout / 'backends/qwen3/build-environment.txt').write_text('changed dependency')

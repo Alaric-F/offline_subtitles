@@ -12,8 +12,14 @@ function Digest([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA
 function RunUpdate([switch]$Rollback, [switch]$Fail) {
     $Arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$Update/apply_program_update.ps1",'-InstallDirectory',$App)
     if ($Rollback) { $Arguments += '-Rollback' }
-    & powershell.exe @Arguments *> "$Root/last-run.log"
-    Require (($LASTEXITCODE -eq 0) -ne [bool]$Fail) 'Unexpected updater exit status; inspect the retained test log.'
+    # Windows PowerShell turns redirected native stderr into ErrorRecords.
+    # Negative tests must inspect the exit code instead of terminating early.
+    try {
+        $ErrorActionPreference = 'Continue'
+        & powershell.exe @Arguments *> "$Root/last-run.log"
+        $Code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = 'Stop' }
+    Require (($Code -eq 0) -ne [bool]$Fail) 'Unexpected updater exit status; inspect the retained test log.'
 }
 $Runtime = @{schema=1; backend='cpu'; runtime_id='test-runtime'}
 $null = New-Item -ItemType Directory -Path $Update -Force
@@ -65,5 +71,6 @@ try {
     Write-Host 'Program update, compatibility rejection, integrity, unchanged files and rollback checks passed.'
 } catch {
     Write-Host "Test evidence retained at $Root"
+    if (Test-Path "$Root/last-run.log") { Get-Content "$Root/last-run.log" | Write-Host }
     throw
 }

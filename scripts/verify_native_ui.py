@@ -376,9 +376,12 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
             ui.click(no)
             wait_for(lambda: not ui.dialog(process.pid), process, 10, 'closing declined overwrite confirmation')
             wait_for(lambda: ui.focus(window) == name_edit, process, 5, 'returning focus to the filename edit')
+            # The modal dialog restores focus before start_job resumes and sets
+            # its status. Observe that final UI state before checking the result.
+            wait_for(lambda: '已保留现有字幕，请修改文件名后重试' in ui.static_texts(window),
+                     process, 5, 'showing the declined-overwrite status')
             assert fingerprint(target) == before_state, 'Declining overwrite changed the existing subtitle'
             assert configs() == before_jobs and not app.children(recursive=True), 'Declining overwrite started a task'
-            assert '已保留现有字幕，请修改文件名后重试' in ui.static_texts(window)
             report['checks']['overwrite_no_default_and_preservation'] = True
 
         protected_subtitles = {}

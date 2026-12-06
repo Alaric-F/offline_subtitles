@@ -63,22 +63,16 @@ fs::path app_data_directory() {
     return path;
 }
 
-static fs::path settings_path() { return app_data_directory() / L"settings.json"; }
+static fs::path settings_path() { return app_data_directory() / L"settings-qwen3.json"; }
 
 Settings Settings::load(std::wstring& warning) {
     Settings result;
     fs::path root = executable_directory();
-    fs::path component = root / L"backends/whisper/subtitle-worker.exe";
-    fs::path legacy = root / L"subtitle-worker.exe";
-    result.backend = (fs::is_regular_file(component) || !fs::is_regular_file(legacy) ? component : legacy).wstring();
-    for (const auto& candidate : {root / L"models/whisper/base.pt",
-        fs::path(result.backend).parent_path() / L"assets/models/whisper/base.pt", root / L"assets/models/whisper/base.pt"}) {
-        if (fs::is_regular_file(candidate)) { result.model = candidate.wstring(); break; }
-    }
+    result.backend = (root / L"backends/qwen3/subtitle-worker.exe").wstring();
+    auto model = root / L"models/qwen3/Qwen3-ASR-0.6B";
+    if (fs::is_directory(model)) result.model = model.wstring();
     try {
         fs::path path = settings_path();
-        fs::path user_model = path.parent_path() / L"models/whisper/base.pt";
-        if (result.model.empty() && fs::is_regular_file(user_model)) result.model = user_model.wstring();
         if (!fs::exists(path)) return result;
         std::ifstream stream(path, std::ios::binary);
         json data = json::parse(stream);

@@ -9,8 +9,7 @@
 
 struct WorkerCapabilities {
     bool recognized = false;
-    bool whisper_pt = false;
-    bool custom_whisper_pt = false;
+    bool qwen3_directory = false;
     bool output_options = false;
     bool overwrite_confirmation = false;
     std::vector<std::string> devices;
@@ -26,8 +25,7 @@ struct WorkerCapabilities {
                 std::find(item->begin(), item->end(), value) != item->end();
         };
         result.recognized = true;
-        result.whisper_pt = contains("recognizers", "whisper") && contains("model_formats", "pt");
-        result.custom_whisper_pt = result.whisper_pt &&
+        result.qwen3_directory = contains("recognizers", "qwen3") && contains("model_formats", "qwen3-directory") &&
             data.contains("supports_model_path") && data["supports_model_path"].is_boolean() &&
             data["supports_model_path"].get<bool>();
         result.output_options = data.contains("supports_output_options") && data["supports_output_options"].is_boolean() &&
@@ -56,13 +54,13 @@ inline std::wstring subtitle_filename(std::wstring value) {
     if (value.back() == L'.' || value.back() == L' ')
         throw std::invalid_argument("字幕文件名不能以点或空格结尾。");
     std::wstring ending = value.size() >= 4 ? value.substr(value.size() - 4) : L"";
-    std::transform(ending.begin(), ending.end(), ending.begin(), [](wchar_t ch) {
+    std::transform(ending.begin(), ending.end(), ending.begin(), [](wchar_t ch) -> wchar_t {
         return ch >= L'A' && ch <= L'Z' ? ch - L'A' + L'a' : ch;
     });
     if (ending != L".srt") value += L".srt";
     if (value.size() == 4) throw std::invalid_argument("请输入字幕文件名，不能只填写 .srt 后缀。");
     std::wstring stem = value.substr(0, value.find(L'.'));
-    std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t ch) {
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t ch) -> wchar_t {
         return ch >= L'a' && ch <= L'z' ? ch - L'a' + L'A' : ch;
     });
     if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
@@ -90,17 +88,9 @@ inline void add_output_selection(nlohmann::json& config, const WorkerCapabilitie
     config["overwrite_expected_sha256"] = overwrite ? nlohmann::json(overwrite_expected_sha256) : nlohmann::json(nullptr);
 }
 
-inline bool legacy_whisper_name(const std::string& name) {
-    static const std::vector<std::string> names{"tiny", "base", "small", "medium", "large-v3"};
-    return std::find(names.begin(), names.end(), name) != names.end();
-}
-
 inline void add_model_selection(nlohmann::json& config, const WorkerCapabilities& capabilities,
-    const std::string& model_name, const std::string& absolute_model_utf8) {
-    // A custom path is the source of truth. The legacy name is retained only for old clients.
-    config["model"] = legacy_whisper_name(model_name) ? model_name : "base";
-    if (capabilities.custom_whisper_pt) {
-        config["recognizer"] = "whisper";
-        config["model_path"] = absolute_model_utf8;
-    }
+    const std::string& absolute_model_utf8) {
+    if (!capabilities.qwen3_directory) throw std::invalid_argument("请使用 Qwen3 语音组件。");
+    config["recognizer"] = "qwen3";
+    config["model_path"] = absolute_model_utf8;
 }

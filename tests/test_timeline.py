@@ -64,8 +64,10 @@ def test_selected_track_offset_survives_nonzero_container_origin(tools, tmp_path
     assert float(info["streams"][2]["start_time"]) == origin + 1.25
     # Exercise the actual worker probe -> extract -> recognize -> SRT path. The fake
     # recognizer reports the observed first sample, so no ASR estimate can mask drift.
-    model = tmp_path / "base.pt"
-    model.write_bytes(b"fake model")
+    model = tmp_path / "unused-model"
+    model.mkdir()
+    from subtitle_app.backends import qwen3
+    monkeypatch.setattr(qwen3, "validate_model", lambda path, **kwargs: path)
     output = tmp_path / "job"
     output.mkdir()
     monkeypatch.setattr(worker, "executable", lambda name: ffmpeg if name == "ffmpeg" else ffprobe)

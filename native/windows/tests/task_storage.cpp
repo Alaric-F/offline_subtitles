@@ -283,14 +283,20 @@ void test_reparse() {
 }
 
 void test_settings() {
-    write(app_data_directory() / L"settings.json", json{{"markers", {"obsolete"}}, {"language", "zh"}}.dump());
+    const auto legacy = json{{"markers", {"obsolete"}}, {"language", "zh"}};
+    write(app_data_directory() / L"settings.json", legacy.dump());
     std::wstring warning;
+    auto defaults = Settings::load(warning);
+    require(warning.empty() && defaults.language == "en", "Qwen inherited incompatible legacy settings");
+    write(app_data_directory() / L"settings-qwen3.json", legacy.dump());
     auto settings = Settings::load(warning);
-    require(warning.empty() && settings.language == "zh", "legacy settings no longer load");
+    require(warning.empty() && settings.language == "zh", "Qwen settings no longer load");
     require(settings.save(warning), "isolated settings save failed");
-    std::ifstream input(app_data_directory() / L"settings.json");
+    std::ifstream input(app_data_directory() / L"settings-qwen3.json");
     const auto saved = json::parse(input);
     require(!saved.contains("markers"), "removed marker setting was persisted");
+    std::ifstream original(app_data_directory() / L"settings.json");
+    require(json::parse(original) == legacy, "Qwen changed the released version's settings");
 }
 
 void test_acl_scope() {

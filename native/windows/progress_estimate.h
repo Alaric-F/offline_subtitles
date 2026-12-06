@@ -8,7 +8,7 @@
 #include <sstream>
 #include <string>
 
-// Estimates only Whisper's transcription phase, not the weighted whole-job bar.
+// Estimate each Qwen phase separately; decoder speed cannot predict alignment.
 // Callers supply monotonic milliseconds so time jumps and tests need no clock API.
 class ProgressEstimate {
 public:
@@ -21,16 +21,19 @@ public:
 
     void observe(const std::wstring& stage, int percent, std::uint64_t now) {
         if (!running_ || cancelling_) return;
-        bool transcription = stage.rfind(L"语音转录", 0) == 0;
+        bool alignment = stage.rfind(L"逐词对齐", 0) == 0;
+        bool transcription = stage.rfind(L"Qwen3 识别", 0) == 0 || alignment;
         finishing_ = stage.rfind(L"整理并保存", 0) == 0;
         if (!transcription) {
             in_transcription_ = false;
             rate_.reset();
             return;
         }
-        percent = std::clamp(percent, 15, 95);
-        if (!in_transcription_ || percent < progress_) {
+        int endpoint = alignment ? 95 : 71;
+        percent = std::clamp(percent, 15, endpoint);
+        if (!in_transcription_ || endpoint != endpoint_ || percent < progress_) {
             in_transcription_ = true;
+            endpoint_ = endpoint;
             phase_start_ = last_progress_ = now;
             phase_initial_ = progress_ = percent;
             advances_ = 0;
@@ -67,13 +70,13 @@ public:
 
     std::optional<double> remaining(std::uint64_t now) const {
         if (!running_ || cancelling_ || !in_transcription_ || !rate_ || advances_ < 2 ||
-            progress_ - phase_initial_ < 3 || seconds(now, phase_start_) < 12 || progress_ >= 95)
+            progress_ - phase_initial_ < 3 || seconds(now, phase_start_) < 12 || progress_ >= endpoint_)
             return std::nullopt;
         double since_progress = seconds(now, last_progress_);
-        // A difficult window can require official decoder retries. Do not show
+        // A difficult window can take longer. Do not show
         // a countdown to zero while the recognizer has stopped advancing.
         if (since_progress > std::max(30., 2. * last_interval_)) return std::nullopt;
-        double value = (95 - progress_) * *rate_ - since_progress;
+        double value = (endpoint_ - progress_) * *rate_ - since_progress;
         return value > 0 && std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
     }
 
@@ -86,11 +89,11 @@ public:
         if (auto estimate = remaining(now)) {
             // Round estimates upward to ten seconds; elapsed time remains exact.
             auto rounded = static_cast<std::uint64_t>(std::ceil(*estimate / 10.) * 10.);
-            return value + L" · 预计剩余约 " + duration_text(rounded);
+            return value + (endpoint_ == 71 ? L" · 识别预计剩余约 " : L" · 对齐预计剩余约 ") + duration_text(rounded);
         }
         if (in_transcription_ && advances_ >= 2 && progress_ - phase_initial_ >= 3 &&
             seconds(now, phase_start_) >= 12)
-            return value + L" · 仍在识别，剩余时间待更新";
+            return value + L" · 仍在处理，剩余时间待更新";
         return value + L" · 预计剩余时间：正在估算";
     }
 
@@ -98,7 +101,7 @@ private:
     bool started_ = false, running_ = false, cancelling_ = false;
     bool in_transcription_ = false, finishing_ = false;
     std::uint64_t start_ = 0, end_ = 0, phase_start_ = 0, last_progress_ = 0;
-    int phase_initial_ = 15, progress_ = 15, advances_ = 0;
+    int phase_initial_ = 15, progress_ = 15, advances_ = 0, endpoint_ = 71;
     double last_interval_ = 0;
     std::optional<double> rate_;
 

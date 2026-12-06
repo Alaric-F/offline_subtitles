@@ -10,16 +10,16 @@ void require(bool condition, const char* message) {
 int main() {
     try {
         using nlohmann::json;
-        json data{{"type", "capabilities"}, {"protocol_version", 1}, {"recognizers", {"whisper"}},
-            {"model_formats", {"pt"}}, {"supports_model_path", true}, {"supports_output_options", true},
+        json data{{"type", "capabilities"}, {"protocol_version", 1}, {"recognizers", {"qwen3"}},
+            {"model_formats", {"qwen3-directory"}}, {"supports_model_path", true}, {"supports_output_options", true},
             {"supports_overwrite_confirmation", true}, {"device_requests", {"cpu"}}};
         auto caps = WorkerCapabilities::parse(data);
-        require(caps.custom_whisper_pt && caps.supports_device("cpu") && !caps.supports_device("cuda"),
+        require(caps.qwen3_directory && caps.supports_device("cpu") && !caps.supports_device("cuda"),
             "declared model/device capabilities were not respected");
         json config;
-        const std::string path = "D:\\我的模型\\official-whisper-custom-name.pt";
-        add_model_selection(config, caps, "official-whisper-custom-name", path);
-        require(config["model_path"] == path && config["recognizer"] == "whisper", "custom model path was changed or omitted");
+        const std::string path = "D:/models/Qwen3-ASR-0.6B";
+        add_model_selection(config, caps, path);
+        require(config["model_path"] == path && config["recognizer"] == "qwen3", "model selection was changed");
         const std::string expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         add_output_selection(config, caps, "海绵宝宝.srt", "D:\\cache\\job", "D:\\logs\\job", false, "");
         require(config["output_name"] == "海绵宝宝.srt" && config["work_dir"] == "D:\\cache\\job" &&
@@ -61,19 +61,19 @@ int main() {
             try { subtitle_filename(invalid); } catch (const std::invalid_argument&) { rejected = true; }
             require(rejected, "unsafe subtitle filename accepted");
         }
-        config = json::object();
-        add_model_selection(config, {}, "base", path);
-        require(config["model"] == "base" && !config.contains("model_path") && !config.contains("recognizer"),
-            "legacy jobs contained unsupported optional fields");
+        bool rejected_model = false;
+        try { add_model_selection(config, {}, path); }
+        catch (const std::invalid_argument&) { rejected_model = true; }
+        require(rejected_model, "unsupported backend accepted a Qwen model");
         data["supports_model_path"] = "true";
-        require(!WorkerCapabilities::parse(data).custom_whisper_pt, "string capability accepted as boolean");
+        require(!WorkerCapabilities::parse(data).qwen3_directory, "string capability accepted as boolean");
         data["supports_model_path"] = true;
         data["supports_output_options"] = "true";
         require(!WorkerCapabilities::parse(data).output_options, "string output capability accepted as boolean");
         data["supports_output_options"] = true;
         data["model_formats"] = {"json", "onnx"};
-        require(!WorkerCapabilities::parse(data).whisper_pt, "unsupported formats enabled official .pt loading");
-        data["model_formats"] = {"pt"};
+        require(!WorkerCapabilities::parse(data).qwen3_directory, "unsupported formats enabled Qwen loading");
+        data["model_formats"] = {"qwen3-directory"};
         data["protocol_version"] = 2;
         require(!WorkerCapabilities::parse(data).recognized, "unknown protocol version accepted");
         require(!WorkerCapabilities::parse(json::parse("broken", nullptr, false)).recognized, "invalid JSON accepted");

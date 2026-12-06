@@ -62,7 +62,7 @@ jobs:
       - name: Build and exercise the final Windows components
         shell: pwsh
         run: |
-          ./scripts/build_native_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/native-ci
+          ./scripts/build_qwen_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/native-ci
       - name: Preserve Windows validation evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -70,9 +70,9 @@ jobs:
           name: windows-cpu-verification
           path: |
             dist/native-ci/verification
-            build/native-layout-*/verification
-            build/native-develop/Testing/Temporary/LastTest.log
-            build/native-develop/native-layout-report.json
+            build/qwen-native/verification
+            build/qwen-native/Testing/Temporary/LastTest.log
+            build/qwen-native/native-layout-report.json
           if-no-files-found: ignore
           retention-days: 3
       - name: Preserve separate components when requested

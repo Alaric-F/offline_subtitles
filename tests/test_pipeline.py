@@ -11,6 +11,17 @@ from subtitle_app import worker
 from subtitle_app.core import Segment
 
 
+def create_model(path, aligner=False):
+    path.mkdir(parents=True)
+    config = {'model_type': 'qwen3_asr'}
+    if aligner:
+        config['timestamp_token_id'] = 151705
+    (path / 'config.json').write_text(json.dumps(config))
+    for name in ('preprocessor_config.json', 'tokenizer_config.json', 'chat_template.json', 'vocab.json', 'merges.txt'):
+        (path / name).write_text('{}')
+    (path / 'model.safetensors').write_bytes(b'fake model for output-pipeline tests')
+
+
 @pytest.fixture
 def media(tmp_path, monkeypatch):
     ffmpeg = shutil.which('ffmpeg')
@@ -26,8 +37,8 @@ def media(tmp_path, monkeypatch):
     if not ffmpeg or not ffprobe:
         pytest.skip('Real FFmpeg required')
     root = tmp_path / 'assets'
-    (root / 'models/whisper').mkdir(parents=True)
-    (root / 'models/whisper/base.pt').write_bytes(b'fake-model-for-unit-test')
+    create_model(root / 'models/qwen3/Qwen3-ASR-0.6B')
+    create_model(root / 'models/qwen3/Qwen3-ForcedAligner-0.6B', aligner=True)
     monkeypatch.setattr(worker, 'asset_root', lambda: root)
     monkeypatch.setattr(worker, 'executable', lambda name: Path(ffmpeg if name == 'ffmpeg' else ffprobe))
     video = tmp_path / '视频 with spaces.mkv'
@@ -45,7 +56,7 @@ def config_for(tmp, video, **overrides):
     out = tmp / ('job-' + str(len(list(tmp.glob('job-*')))))
     out.mkdir()
     config = dict(video=str(video), output_dir=str(out), track=2, language='zh',
-                  model='base', device='cpu', keep_wav=False, markers=['>>', '[MUSIC]'])
+                  model_path=str(tmp / 'assets/models/qwen3/Qwen3-ASR-0.6B'), device='cpu', keep_wav=False, markers=['>>', '[MUSIC]'])
     config.update(overrides)
     return config, out
 
@@ -87,10 +98,10 @@ def test_keep_wav(media, monkeypatch):
 
 def test_custom_model_path_uses_selected_backend_and_original_output_pipeline(media, monkeypatch):
     tmp, video = media
-    model = tmp / 'custom name.pt'
-    model.write_bytes(b'custom model')
-    config, out = config_for(tmp, video, recognizer='whisper', model_path=str(model))
-    config.pop('model')
+    model = tmp / 'custom model'
+    create_model(model)
+    create_model(tmp / 'Qwen3-ForcedAligner-0.6B', aligner=True)
+    config, out = config_for(tmp, video, recognizer='qwen3', model_path=str(model))
     calls = []
 
     def backend(audio, model_path, language, requested_device, progress, check_cancel):
@@ -100,7 +111,7 @@ def test_custom_model_path_uses_selected_backend_and_original_output_pipeline(me
         progress('recognition complete', 100)
         return [Segment(0, 1, 'custom model speech')]
 
-    monkeypatch.setattr(worker, 'get_recognizer', lambda name: backend if name == 'whisper' else None)
+    monkeypatch.setattr(worker, 'get_recognizer', lambda name: backend if name == 'qwen3' else None)
     worker.run_job(config)
     assert calls == [(model, 'zh', 'cpu')]
     assert 'custom model speech' in (out / (video.stem + '.srt')).read_text(encoding='utf-8-sig')

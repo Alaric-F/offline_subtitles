@@ -12,6 +12,7 @@ function Checked([string]$Program, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Command failed ($LASTEXITCODE): $Program" }
 }
 if ($env:OS -ne 'Windows_NT') { throw 'Build on Windows x64.' }
+Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File','scripts/test_program_update.ps1')
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path $OutputDirectory) { throw 'Use a new output directory.' }
 $FfmpegDirectory = (Resolve-Path $FfmpegDirectory).Path

@@ -54,13 +54,13 @@ inline std::wstring subtitle_filename(std::wstring value) {
     if (value.back() == L'.' || value.back() == L' ')
         throw std::invalid_argument("字幕文件名不能以点或空格结尾。");
     std::wstring ending = value.size() >= 4 ? value.substr(value.size() - 4) : L"";
-    std::transform(ending.begin(), ending.end(), ending.begin(), [](wchar_t ch) {
+    std::transform(ending.begin(), ending.end(), ending.begin(), [](wchar_t ch) -> wchar_t {
         return ch >= L'A' && ch <= L'Z' ? ch - L'A' + L'a' : ch;
     });
     if (ending != L".srt") value += L".srt";
     if (value.size() == 4) throw std::invalid_argument("请输入字幕文件名，不能只填写 .srt 后缀。");
     std::wstring stem = value.substr(0, value.find(L'.'));
-    std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t ch) {
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t ch) -> wchar_t {
         return ch >= L'a' && ch <= L'z' ? ch - L'a' + L'A' : ch;
     });
     if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||

@@ -1,0 +1,56 @@
+import importlib.util
+import json
+from pathlib import Path
+import zipfile
+
+import pytest
+
+spec = importlib.util.spec_from_file_location('components', Path(__file__).parents[1] / 'scripts/package_native_components.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+@pytest.fixture
+def layout(tmp_path):
+    root = tmp_path / 'app'
+    files = ['offline-subtitles-native.exe', 'LICENSE', 'licenses/nlohmann.txt',
+             'backends/qwen3/subtitle-worker.exe', 'backends/qwen3/assets/manifest.json',
+             'backends/qwen3/build-environment.txt', 'backends/qwen3/_internal/runtime.dll',
+             'backends/qwen3/assets/bin/ffmpeg.exe', 'backends/qwen3/licenses/torch.txt',
+             'models/qwen3/Qwen3-ASR-0.6B/model.safetensors',
+             'models/qwen3/Qwen3-ForcedAligner-0.6B/model.safetensors']
+    for name in files:
+        p = root / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(name)
+    return root
+
+
+def test_program_update_excludes_runtime_models_and_preserves_runtime_identity(layout, tmp_path):
+    manifest = module.package_components(layout, 'cpu', tmp_path / 'first')
+    result = json.loads(manifest.read_text())
+    with zipfile.ZipFile(manifest.parent / 'qwen3-cpu-program-update.zip') as package:
+        names = package.namelist()
+        assert 'payload/backends/qwen3/subtitle-worker.exe' in names
+        assert 'apply_program_update.ps1' in names
+        assert not any('/models/' in name or '/_internal/' in name or '/assets/bin/' in name for name in names)
+    with zipfile.ZipFile(manifest.parent / 'qwen3-cpu-runtime.zip') as package:
+        assert 'backends/qwen3/_internal/runtime.dll' in package.namelist()
+        assert 'backends/qwen3/subtitle-worker.exe' not in package.namelist()
+    (layout / 'backends/qwen3/subtitle-worker.exe').write_text('new program code')
+    next_result = json.loads(module.package_components(layout, 'cpu', tmp_path / 'next').read_text())
+    assert next_result['runtime_id'] == result['runtime_id']
+    (layout / 'backends/qwen3/build-environment.txt').write_text('changed dependency')
+    changed = json.loads(module.package_components(layout, 'cpu', tmp_path / 'changed').read_text())
+    assert changed['runtime_id'] != result['runtime_id']
+
+
+def test_packaging_does_not_overwrite_an_existing_update(layout, tmp_path):
+    output = tmp_path / 'existing'
+    output.mkdir()
+    target = output / 'qwen3-cpu-program-update.zip'
+    target.write_bytes(b'keep existing')
+    with pytest.raises(FileExistsError):
+        module.package_components(layout, 'cpu', output)
+    assert target.read_bytes() == b'keep existing'
+    assert list(output.iterdir()) == [target]

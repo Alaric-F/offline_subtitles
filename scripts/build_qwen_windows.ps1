@@ -27,7 +27,7 @@ Checked $Python @('-m','pip','install','-r','requirements-qwen.txt','pyinstaller
 # its pinned original inference code with the desktop dependencies above.
 Checked $Python @('-m','pip','install','--no-deps','git+https://github.com/QwenLM/Qwen3-ASR.git@7c6daf77a2421100f5fb066495372c00129d39ff')
 Checked $Python @('-c',"import qwen_asr; from pathlib import Path; assert (Path(qwen_asr.__file__).parent/'inference/assets/korean_dict_jieba.dict').is_file()")
-Checked $Python @('-m','pytest','-q','tests/test_qwen3.py','tests/test_core.py','tests/test_pipeline.py','tests/test_cancel_pipe.py','tests/test_native_validation.py','tests/test_timeline.py')
+Checked $Python @('-m','pytest','-q','tests/test_qwen3.py','tests/test_qwen_attention.py','tests/test_worker_initialization.py','tests/test_core.py','tests/test_pipeline.py','tests/test_cancel_pipe.py','tests/test_native_validation.py','tests/test_timeline.py')
 $Layout = Join-Path $OutputDirectory 'OfflineSubtitlesNative'
 $Worker = Join-Path $Layout 'backends/qwen3'
 $Models = Join-Path $Layout 'models/qwen3'
@@ -54,6 +54,9 @@ Checked $Python @('scripts/collect_licenses.py',"$Worker/licenses")
 & $Python -m pip freeze | Set-Content "$Worker/build-environment.txt" -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw 'Dependency inventory failed' }
 Checked "$Worker/subtitle-worker.exe" @('--capabilities')
+$Gui = Start-Process -FilePath "$Layout/offline-subtitles-native.exe" -ArgumentList @('--gui-smoke', "$Verification/gui-qwen3.bmp") -PassThru
+if (-not $Gui.WaitForExit(30000)) { Stop-Process -Id $Gui.Id -Force; throw 'GUI screenshot timed out' }
+if ($Gui.ExitCode -ne 0 -or -not (Test-Path "$Verification/gui-qwen3.bmp")) { throw 'GUI screenshot failed' }
 Checked $Python @('scripts/prepare_test_video.py','--ffmpeg',"$Assets/bin/ffmpeg.exe",'--output',"$Verification/fixture/sample.mkv")
 Checked $Python @('scripts/verify_native_ui.py','--layout',$Layout,'--model',"$Models/Qwen3-ASR-0.6B",'--sample',"$Verification/fixture/sample.mkv",'--recognizer','qwen3','--repeat','2','--output',"$Verification/native-ui")
 if (-not $SkipPackages) {

@@ -281,7 +281,7 @@ def wait_for(predicate, process, timeout, description):
     raise TimeoutError(f'Timed out while {description}')
 
 
-def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, timeout=1800, recognizer='whisper'):
+def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, timeout=1800, recognizer='qwen3'):
     import psutil
     if repeat < 1:
         raise ValueError('At least one completed recognition run is required')
@@ -295,10 +295,10 @@ def verify(layout, model, sample, output, *, track=2, repeat=2, cancel=True, tim
         directory.mkdir()
     media = media_dir / sample.name
     shutil.copy2(sample, media)
-    settings = data / ('settings-qwen3.json' if recognizer == 'qwen3' else 'settings.json')
+    settings = data / 'settings-qwen3.json'
     settings.write_text(json.dumps({'schema': 1, 'backend': str(layout / 'backends' / recognizer / 'subtitle-worker.exe'),
         'model': str(model), 'output': '', 'device': 'cpu', 'language': 'en', 'keep_wav': False}), encoding='utf-8')
-    model_guard = model.parent if recognizer == 'qwen3' else model
+    model_guard = model.parent
     original, original_model, original_copy = fingerprint(sample), fingerprint(model_guard), fingerprint(media)
     assert original_copy['sha256'] == original['sha256']
     env = os.environ.copy()
@@ -585,7 +585,7 @@ if __name__ == '__main__':
     parser.add_argument('--track', type=int, default=2)
     parser.add_argument('--repeat', type=int, default=2)
     parser.add_argument('--skip-cancel', action='store_true')
-    parser.add_argument('--recognizer', choices=['whisper', 'qwen3'], default='whisper')
+    parser.add_argument('--recognizer', choices=['qwen3'], default='qwen3')
     parser.add_argument('--timeout', type=int, default=1800)
     args = parser.parse_args()
     if sys.platform != 'win32':

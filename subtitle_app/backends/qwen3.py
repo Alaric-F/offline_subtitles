@@ -11,12 +11,14 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 import time
 import unicodedata
 import wave
 
 from . import CancelCallback, ProgressCallback
 from ..core import Segment
+from .qwen_attention import configure_audio_attention
 
 ALIGNER_DIRECTORY = "Qwen3-ForcedAligner-0.6B"
 
@@ -161,6 +163,8 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         last_report = time.monotonic()
         stage = "Qwen3 识别"
         percent = 2
+        prompt_tokens = 0
+        started = 0.0
 
         def __call__(self, input_ids, scores, **kw):
             check_cancel()
@@ -169,6 +173,8 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
                 # A real decoding step has completed. Keep the current audio
                 # percentage; do not turn token counts into a fake countdown.
                 progress(self.stage, self.percent)
+                print(f"Qwen3 decode: tokens={input_ids.shape[1] - self.prompt_tokens}, "
+                      f"seconds={now - self.started:.1f}", file=sys.stderr, flush=True)
                 self.last_report = now
             return False
 
@@ -178,11 +184,14 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         faulthandler.dump_traceback_later(120, repeat=True)
         model = Qwen3ASRModel.from_pretrained(str(model_path), max_inference_batch_size=1,
                                              max_new_tokens=4096, **kwargs)
+        configure_audio_attention(model.model)
         faulthandler.cancel_dump_traceback_later()
         original_generate = model.model.generate
         cancellation = Cancellation()
 
         def generate(*args, **kw):
+            cancellation.prompt_tokens = kw["input_ids"].shape[1]
+            cancellation.started = time.monotonic()
             kw["stopping_criteria"] = StoppingCriteriaList([cancellation])
             result = original_generate(*args, **kw)
             check_cancel()
@@ -212,6 +221,7 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         progress(f"加载 Qwen3 时间戳对齐器 · {device}", 70)
         faulthandler.dump_traceback_later(120, repeat=True)
         model = Qwen3ForcedAligner.from_pretrained(str(aligner_path), **kwargs)
+        configure_audio_attention(model.model)
         faulthandler.cancel_dump_traceback_later()
         segments = []
         for index, ((chunk, offset), text) in enumerate(zip(chunks, transcripts)):

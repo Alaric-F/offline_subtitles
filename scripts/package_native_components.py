@@ -1,4 +1,4 @@
-"""Create separate development app, Whisper backend, and model archives."""
+"""Create separate app, Qwen3 backend, and model archives."""
 import argparse
 import hashlib
 import json
@@ -31,10 +31,10 @@ def check_ancestors(path: Path) -> None:
                 raise ValueError(f'Links and reparse points cannot be used: {parent}')
 
 
-def package_components(layout: Path, backend: str, output_dir: Path, recognizer: str = 'whisper') -> Path:
+def package_components(layout: Path, backend: str, output_dir: Path, recognizer: str = 'qwen3') -> Path:
     if backend not in {'cpu', 'cuda'}:
         raise ValueError(f'Unsupported backend: {backend}')
-    if recognizer not in {'whisper', 'qwen3'}:
+    if recognizer not in {'qwen3'}:
         raise ValueError(f'Unsupported recognizer: {recognizer}')
     layout = Path(os.path.abspath(layout))
     output_dir = Path(os.path.abspath(output_dir))
@@ -90,12 +90,10 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
             raise ValueError(f'Expected a model directory: {models}')
         model_files = regular_files(models)
         if model_files:
-            if recognizer == 'qwen3':
-                for directory in sorted((models / 'qwen3').iterdir()):
-                    if directory.is_dir():
-                        components.append((directory.name, directory.name + '.zip', regular_files(directory)))
-            else:
-                components.append(('models', 'whisper-models.zip', model_files))
+            for directory in sorted((models / 'qwen3').iterdir()):
+                if directory.is_dir():
+                    components.append((directory.name, directory.name + '.zip', regular_files(directory)))
+
 
     output_dir.mkdir(parents=True, exist_ok=True)
     check_ancestors(output_dir)
@@ -154,7 +152,7 @@ def main() -> None:
     parser.add_argument('layout', type=Path)
     parser.add_argument('--backend', choices=['cpu', 'cuda'], required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--recognizer', choices=['whisper', 'qwen3'], default='whisper')
+    parser.add_argument('--recognizer', choices=['qwen3'], default='qwen3')
     args = parser.parse_args()
     print(package_components(args.layout, args.backend, args.output_dir, args.recognizer))
 

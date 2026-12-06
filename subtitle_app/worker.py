@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -12,7 +11,6 @@ import sys
 import tempfile
 import threading
 import traceback
-import wave
 
 from .backends import Recognizer, get_recognizer
 from .core import (DEFAULT_MARKERS, Segment, asset_root, clean_text, executable, extract_command,
@@ -153,31 +151,15 @@ def extract(video: Path, track: int, wav: Path, duration: float | None, log_dir:
 
 
 def resolve_model_path(config: dict) -> Path:
-    if config.get("recognizer") == "qwen3":
-        from .backends.qwen3 import validate_model
-        if not config.get("model_path"):
-            raise ValueError("请选择已下载的官方 Qwen3-ASR 模型目录。")
-        return validate_model(Path(config["model_path"]))
-    if config.get("model_path") is not None:
-        model_path = Path(config["model_path"])
-        if not model_path.is_absolute():
-            raise ValueError("model_path 必须是 .pt 模型文件的绝对路径。")
-    else:
-        model_name = config.get("model", "base")
-        if model_name not in {"tiny", "base", "small", "medium", "large-v3"}:
-            raise ValueError("不支持的 Whisper 模型名称，请使用 model_path 指定本地 .pt 文件。")
-        model_path = asset_root() / "models" / "whisper" / f"{model_name}.pt"
-    if model_path.suffix.lower() != ".pt":
-        raise ValueError("whisper 后端仅支持 .pt 模型文件。")
-    if not model_path.is_file():
-        raise FileNotFoundError(f"缺少离线 Whisper 模型：{model_path}")
-    return model_path.resolve()
+    from .backends.qwen3 import validate_model
+    if not config.get("model_path"):
+        raise ValueError("请选择已下载的官方 Qwen3-ASR 模型目录。")
+    return validate_model(Path(config["model_path"]))
 
 
-def recognize(wav: Path, model_name: str | Path, language: str, requested_device: str,
+def recognize(wav: Path, model_path: Path, language: str, requested_device: str,
               backend: Recognizer | None = None) -> list[Segment]:
-    model_path = model_name if isinstance(model_name, Path) else resolve_model_path({"model": model_name})
-    recognizer = backend or get_recognizer("whisper")
+    recognizer = backend or get_recognizer("qwen3")
 
     def progress(stage: str, percent: int) -> None:
         emit("progress", stage=stage, percent=14 + round(percent * .81))
@@ -252,9 +234,9 @@ def run_job(config: dict) -> None:
     if language not in {"en", "zh"}:
         raise ValueError("不支持的语言或任务")
     backend_options = {"aligner_path": Path(config["aligner_path"])} if config.get("aligner_path") else {}
-    backend = get_recognizer(config.get("recognizer", "whisper"), **backend_options)
+    backend = get_recognizer(config.get("recognizer", "qwen3"), **backend_options)
     model_path = resolve_model_path(config)
-    if config.get("recognizer") == "qwen3":
+    if config.get("recognizer", "qwen3") == "qwen3":
         from .backends.qwen3 import ALIGNER_DIRECTORY, validate_model
         validate_model(backend_options.get("aligner_path", model_path.parent / ALIGNER_DIRECTORY), aligner=True)
     if config["device"] not in {"auto", "cuda", "cpu"}:
@@ -311,7 +293,8 @@ def run_job(config: dict) -> None:
 
 def self_check(deep: bool = False) -> None:
     import torch
-    import whisper
+    from importlib.metadata import version
+    import qwen_asr
     root = asset_root()
     for name in ("ffmpeg", "ffprobe"):
         result = subprocess.run([str(executable(name)), "-version"], capture_output=True, timeout=20, **subprocess_flags())
@@ -319,7 +302,7 @@ def self_check(deep: bool = False) -> None:
             raise RuntimeError(f"{name} 无法启动")
     manifest_path = root / "manifest.json"
     if not manifest_path.is_file():
-        raise FileNotFoundError("缺少资产校验清单，请先运行 prepare_assets.py")
+        raise FileNotFoundError("缺少资产校验清单，请重新安装 Qwen3 语音组件。")
     manifest = read_json(manifest_path)
     for relative, expected in manifest["files"].items():
         file = (root / relative).resolve()
@@ -333,21 +316,20 @@ def self_check(deep: bool = False) -> None:
             if actual != expected:
                 raise RuntimeError(f"资产校验失败：{relative}")
     report = {"python": sys.version, "torch": torch.__version__, "cuda_available": torch.cuda.is_available(),
-              "cuda_runtime": torch.version.cuda, "whisper": whisper.__version__,
+              "cuda_runtime": torch.version.cuda, "qwen_asr": version("qwen-asr"),
               "assets": str(root), "hashes_verified": deep,
-              "models": sorted(path.name for path in (root / "models" / "whisper").glob("*.pt")),
+              "models": sorted(path.name for path in (root / "models" / "qwen3").glob("*ASR*")),
               "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}
     emit("self_check", **report)
 
 
-def cli(args: list[str], *, default_recognizer: str = "whisper") -> int:
+def cli(args: list[str]) -> int:
     # The separate console worker has pipe streams when started by QProcess.
     for stream in (sys.stdout, sys.stderr):
         if stream and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     if args and args[0] == "--capabilities":
-        emit("capabilities", protocol_version=1, recognizers=[default_recognizer],
-             model_formats=["qwen3-directory"] if default_recognizer == "qwen3" else ["pt"],
+        emit("capabilities", protocol_version=1, recognizers=["qwen3"], model_formats=["qwen3-directory"],
              supports_model_path=True, supports_output_options=True, supports_overwrite_confirmation=True,
              device_requests=["auto", "cpu", "cuda"])
         return 0
@@ -362,30 +344,10 @@ def cli(args: list[str], *, default_recognizer: str = "whisper") -> int:
             emit("probe", data=probe(Path(args[1]).resolve(strict=True)))
         elif args[0] == "--self-check":
             self_check("--deep" in args)
-        elif args[0] == "--model-check":
-            parser = argparse.ArgumentParser(prog="--model-check")
-            parser.add_argument("--model-path", type=Path)
-            model_args = parser.parse_args(args[1:])
-            if model_args.model_path is not None:
-                model_path = resolve_model_path({"model_path": model_args.model_path})
-            else:
-                paths = sorted((asset_root() / "models" / "whisper").glob("*.pt"), key=lambda path: path.stat().st_size)
-                if not paths:
-                    raise FileNotFoundError("没有 Whisper 模型，请用 --model-path 指定本地 .pt 文件。")
-                model_path = paths[0]
-            with tempfile.TemporaryDirectory(prefix="whisper-model-check-") as directory:
-                audio = Path(directory) / "silence.wav"
-                with wave.open(str(audio), "wb") as file:
-                    file.setnchannels(1)
-                    file.setsampwidth(2)
-                    file.setframerate(16000)
-                    file.writeframes(bytes(32000))
-                recognize(audio, model_path, "en", "cpu")
-            emit("model_check", model=model_path.name, whisper_inference_completed=True)
         else:
             config = read_json(Path(args[1]))
-            config.setdefault("recognizer", default_recognizer)
-            if config["recognizer"] != default_recognizer:
+            config.setdefault("recognizer", "qwen3")
+            if config["recognizer"] != "qwen3":
                 raise ValueError("语音组件与所选识别后端不一致，请选择匹配的组件。")
             run_job(config)
         return 0

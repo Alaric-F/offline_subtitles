@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from scripts import verify_native_windows as validation
+from scripts import validation_process as validation
 
 
 def test_validation_keeps_stdin_open_and_drains_both_output_pipes(tmp_path):

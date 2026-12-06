@@ -63,32 +63,16 @@ fs::path app_data_directory() {
     return path;
 }
 
-static fs::path settings_path() {
-    // Keep the released Whisper client's settings intact for rollback.
-    bool qwen = fs::is_regular_file(executable_directory() / L"backends/qwen3/subtitle-worker.exe");
-    return app_data_directory() / (qwen ? L"settings-qwen3.json" : L"settings.json");
-}
+static fs::path settings_path() { return app_data_directory() / L"settings-qwen3.json"; }
 
 Settings Settings::load(std::wstring& warning) {
     Settings result;
     fs::path root = executable_directory();
-    fs::path component = root / L"backends/whisper/subtitle-worker.exe";
-    fs::path qwen_component = root / L"backends/qwen3/subtitle-worker.exe";
-    if (fs::is_regular_file(qwen_component)) component = qwen_component;
-    fs::path legacy = root / L"subtitle-worker.exe";
-    result.backend = (fs::is_regular_file(component) || !fs::is_regular_file(legacy) ? component : legacy).wstring();
-    for (const auto& candidate : {root / L"models/whisper/base.pt",
-        fs::path(result.backend).parent_path() / L"assets/models/whisper/base.pt", root / L"assets/models/whisper/base.pt"}) {
-        if (fs::is_regular_file(candidate)) { result.model = candidate.wstring(); break; }
-    }
-    if (component == qwen_component) {
-        auto qwen_model = root / L"models/qwen3/Qwen3-ASR-0.6B";
-        result.model = fs::is_directory(qwen_model) ? qwen_model.wstring() : L"";
-    }
+    result.backend = (root / L"backends/qwen3/subtitle-worker.exe").wstring();
+    auto model = root / L"models/qwen3/Qwen3-ASR-0.6B";
+    if (fs::is_directory(model)) result.model = model.wstring();
     try {
         fs::path path = settings_path();
-        fs::path user_model = path.parent_path() / L"models/whisper/base.pt";
-        if (component != qwen_component && result.model.empty() && fs::is_regular_file(user_model)) result.model = user_model.wstring();
         if (!fs::exists(path)) return result;
         std::ifstream stream(path, std::ios::binary);
         json data = json::parse(stream);

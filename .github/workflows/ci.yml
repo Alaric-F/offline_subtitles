@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: validation-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  group: validation-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
   revision:
@@ -59,7 +59,7 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - name: Run backend, output and packaging regressions
-        run: python -m pytest -q --ignore=tests/test_gui.py
+        run: python -m pytest -q
   windows:
     name: Windows components
     needs: revision

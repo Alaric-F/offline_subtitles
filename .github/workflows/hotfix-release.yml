@@ -13,6 +13,15 @@ on:
         type: boolean
         required: true
         default: false
+      backend:
+        description: 'Build CPU or CUDA runtime; hosted runner validation still uses CPU'
+        type: choice
+        default: cpu
+        options: [cpu, cuda]
+      private_audio:
+        description: 'Also run the full private-audio CPU acceptance'
+        type: boolean
+        default: true
       private_sample_release_tag:
         description: 'Unpublished draft containing encrypted private validation metadata'
         required: true
@@ -25,7 +34,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: private-qwen3-native-${{ github.ref }}
+  group: private-qwen3-native-${{ github.ref }}-${{ inputs.backend }}
   cancel-in-progress: false
 jobs:
   validate:
@@ -71,10 +80,12 @@ jobs:
           "FFMPEG_DIR=$($Binary.Directory.FullName)" | Out-File $env:GITHUB_ENV -Append
           "FFMPEG_LICENSE=$($License.FullName)" | Out-File $env:GITHUB_ENV -Append
           $Binary.Directory.FullName | Out-File $env:GITHUB_PATH -Append
-      - name: Build CPU components and exercise public real GUI tasks twice plus cancellation
+      - name: Build components and exercise public real CPU GUI tasks twice plus cancellation
         if: ${{ !inputs.native_only }}
         shell: pwsh
-        run: ./scripts/build_qwen_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend cpu -OutputDirectory dist/qwen-native
+        env:
+          BUILD_BACKEND: ${{ inputs.backend }}
+        run: ./scripts/build_qwen_windows.ps1 -FfmpegDirectory $env:FFMPEG_DIR -FfmpegLicense $env:FFMPEG_LICENSE -Backend $env:BUILD_BACKEND -OutputDirectory dist/qwen-native
       - name: Preserve only reusable public component archives in the unpublished draft
         if: ${{ success() && !inputs.native_only }}
         shell: pwsh
@@ -108,25 +119,36 @@ jobs:
             } finally { Move-Item -LiteralPath $Upload -Destination $Source }
           }
       - name: Install host-only private acceptance dependencies
-        if: ${{ always() && !inputs.native_only }}
+        if: ${{ always() && !inputs.native_only && inputs.private_audio }}
         shell: pwsh
         run: |
           python -m pip install -r requirements-validation.txt cryptography==46.0.3
           if ($LASTEXITCODE -ne 0) { throw 'Host validation dependencies failed' }
       - name: Verify private full audio through the native GUI with outbound worker traffic blocked
-        if: ${{ always() && !inputs.native_only }}
+        if: ${{ always() && !inputs.native_only && inputs.private_audio }}
         shell: pwsh
         env:
           PRIVATE_SAMPLE_RELEASE_TAG: ${{ inputs.private_sample_release_tag }}
           PRIVATE_SAMPLE_LANGUAGE: ${{ inputs.private_sample_language }}
         run: ./scripts/verify_private_native.ps1 -PrivateSampleReleaseTag $env:PRIVATE_SAMPLE_RELEASE_TAG -PrivateSampleLanguage $env:PRIVATE_SAMPLE_LANGUAGE
       - name: Restore any remaining private acceptance firewall changes
-        if: ${{ always() && !inputs.native_only }}
+        if: ${{ always() && !inputs.native_only && inputs.private_audio }}
         shell: pwsh
         run: |
           if (Test-Path -LiteralPath private-results/firewall-state.json) {
             ./scripts/verify_private_native.ps1 -RestoreOnly
           }
+      - name: Preserve only public-sample component validation
+        if: ${{ always() && !inputs.native_only && !inputs.private_audio }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-${{ inputs.backend }}-component-verification-gpu-not-tested
+          path: |
+            dist/qwen-native/verification
+            dist/qwen-native/packages/native-dev-components.json
+            build/qwen-native/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 3
       # Private logs, audio, subtitle text and screenshots are uploaded only by
       # the script to the still-unpublished draft. No public upload-artifact
       # step is allowed in this one-shot workflow.

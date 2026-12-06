@@ -1,4 +1,4 @@
-"""Create separate app, Qwen3 backend, and model archives."""
+"""Separate frequently changed program files from runtimes and original models."""
 import argparse
 import hashlib
 import json
@@ -71,18 +71,40 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
         if regular_files(document) != [document]:
             raise ValueError(f'Expected a regular document: {document}')
         app_files.append(document)
-    backend_files = [worker / 'subtitle-worker.exe', worker / 'assets/manifest.json',
-                     worker / 'build-environment.txt']
+    runtime_files = [worker / 'assets/manifest.json', worker / 'build-environment.txt']
     for relative in ('_internal', 'assets/bin', 'licenses'):
-        backend_files.extend(regular_files(worker / relative))
+        runtime_files.extend(regular_files(worker / relative))
     asset_licenses = worker / 'assets/licenses'
     if os.path.lexists(asset_licenses):
         if not asset_licenses.is_dir():
             raise ValueError(f'Expected an asset license directory: {asset_licenses}')
-        backend_files.extend(regular_files(asset_licenses))
+        runtime_files.extend(regular_files(asset_licenses))
+    # Compatibility is based on the pinned dependency set and frozen layout,
+    # not ZIP timestamps or a full rehash of the user's installed libraries.
+    environment = sorted(worker.joinpath('build-environment.txt').read_text(encoding='utf-8-sig').splitlines())
+    runtime_id = hashlib.sha256(json.dumps(['windows-cpython311-v1', backend, environment], sort_keys=True).encode()).hexdigest()
+    receipts = layout / '.components'
+    check_ancestors(receipts)
+    receipts.mkdir(exist_ok=True)
+    runtime_receipt = receipts / 'qwen3-runtime.json'
+    check_ancestors(runtime_receipt)
+    runtime_receipt.write_text(json.dumps({'schema': 1, 'backend': backend, 'runtime_id': runtime_id}) + '\n')
+    program_files = app_files + [worker / 'subtitle-worker.exe']
+    program_receipt = receipts / 'qwen3-program.json'
+    check_ancestors(program_receipt)
+    entries = []
+    for path in program_files:
+        with path.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        entries.append({'path': path.relative_to(layout).as_posix(), 'sha256': digest,
+                        'size': path.stat().st_size})
+    program_receipt.write_text(json.dumps({'schema': 1, 'backend': backend,
+        'runtime_id': runtime_id, 'files': entries}, indent=2) + '\n')
+    program_files.append(program_receipt)
+    runtime_files.append(runtime_receipt)
     components = [
-        ('app', 'offline-subtitles-native-app.zip', app_files),
-        (f'{recognizer}-{backend}-backend', f'{recognizer}-{backend}-backend.zip', backend_files),
+        ('program', f'qwen3-{backend}-program.zip', program_files),
+        ('runtime', f'qwen3-{backend}-runtime.zip', runtime_files),
     ]
     models = layout / 'models'
     if os.path.lexists(models):
@@ -103,13 +125,15 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
     try:
         manifest_name = 'native-dev-components.json'
         names = [name for _, archive, _ in components for name in (archive, archive + '.sha256')]
+        update_name = f'qwen3-{backend}-program-update.zip'
+        names.extend([update_name, update_name + '.sha256'])
         names.append(manifest_name)
         for name in names:
             if os.path.lexists(output_dir / name):
                 raise FileExistsError(f'Refusing to overwrite {output_dir / name}')
         with tempfile.TemporaryDirectory(prefix='.native-components-', dir=output_dir) as directory:
             staged = Path(directory)
-            manifest = {'schema': 1, 'development': True, 'components': []}
+            manifest = {'schema': 2, 'development': True, 'runtime_id': runtime_id, 'components': []}
             for name, archive_name, files in components:
                 archive = staged / archive_name
                 with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED,
@@ -131,6 +155,20 @@ def package_components(layout: Path, backend: str, output_dir: Path, recognizer:
                     'name': name, 'archive': archive_name, 'sha256': digest,
                     'size_bytes': archive.stat().st_size, 'install_root': '.',
                 })
+            # An update carries only the small program payload. Its installer
+            # backs up changed files in place, leaving runtime/model trees alone.
+            update = staged / update_name
+            with zipfile.ZipFile(update, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=3) as package:
+                for path in program_files:
+                    package.write(path, 'payload/' + path.relative_to(layout).as_posix())
+                for name in ('apply_program_update.ps1', 'update_program.cmd'):
+                    package.write(Path(__file__).parent / name, name)
+            with update.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            (staged / (update_name + '.sha256')).write_text(f'{digest}  {update_name}\n', encoding='ascii')
+            manifest['components'].append({'name': 'program-update', 'archive': update_name,
+                'sha256': digest, 'size_bytes': update.stat().st_size, 'install_root': '.',
+                'requires_runtime_id': runtime_id})
             (staged / manifest_name).write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             for name in names:

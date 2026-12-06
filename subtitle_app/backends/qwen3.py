@@ -16,7 +16,7 @@ import time
 import unicodedata
 import wave
 
-from . import CancelCallback, ProgressCallback
+from . import CancelCallback, ProgressCallback, WarningCallback
 from ..core import Segment
 from .qwen_attention import configure_audio_attention
 
@@ -26,6 +26,10 @@ ASR_CHUNK_SECONDS = 30
 
 class IncompleteRecognition(RuntimeError):
     """A generation must be retried, never treated as a full transcript."""
+
+
+class AlignmentError(ValueError):
+    """This interval has no trustworthy word timing; other intervals can proceed."""
 
 
 def repeated_token_tail(tokens) -> bool:
@@ -126,18 +130,18 @@ def aligned_subtitles(text: str, items, offset: float, duration: float) -> list[
     units = list(items)
     words = ["".join(char for char in item.text if _kept(char)) for item in units]
     if not units or any(not word for word in words) or "".join(words) != compact:
-        raise ValueError("时间戳对齐结果与识别文字不一致，未输出字幕。详情见任务日志。")
+        raise AlignmentError("时间戳对齐结果与识别文字不一致")
     pieces: list[Segment] = []
     cursor = left = 0
     previous = 0.0
     for item, word in zip(units, words):
         start, end = float(item.start_time), float(item.end_time)
         if not all(math.isfinite(value) for value in (start, end)) or start < 0 or end < start:
-            raise ValueError("对齐器返回无效时间戳，未输出字幕。")
+            raise AlignmentError("对齐器返回无效时间戳")
         # The official aligner's time grid is 80 ms. Permit only one grid cell
         # at the audio endpoint, never a multi-second overrun or reordered word.
         if start < previous - 0.001 or end > duration + 0.081:
-            raise ValueError("对齐器返回乱序或超出音频范围的时间戳，未输出字幕。")
+            raise AlignmentError("对齐器返回乱序或超出音频范围的时间戳")
         previous = end
         cursor += len(word)
         right = positions[cursor] if cursor < len(positions) else len(text)
@@ -164,13 +168,25 @@ def aligned_subtitles(text: str, items, offset: float, duration: float) -> list[
     flush()
     result = [Segment(g[0].start, g[-1].end, "".join(s.text for s in g).strip()) for g in groups]
     if any(s.end <= s.start for s in result):
-        raise ValueError("对齐器没有给出可用的发音时长，未输出字幕。")
+        raise AlignmentError("对齐器没有给出可用的发音时长")
     return result
+
+
+def recoverable_alignment(text: str, items, offset: float, duration: float,
+                          on_warning: WarningCallback) -> list[Segment]:
+    """Keep usable intervals, and explicitly report text with no valid timing."""
+    try:
+        return aligned_subtitles(text, items, offset, duration)
+    except AlignmentError as error:
+        on_warning(f"音频 {offset:.2f}–{offset + duration:.2f} 秒无法定位字幕：{error}。"
+                   f"已跳过该区间的字幕，继续处理其余内容。识别原文：{text}")
+        return []
 
 
 def recognize(audio: Path, model_path: Path, language: str, requested_device: str,
               progress: ProgressCallback, check_cancel: CancelCallback, *,
-              aligner_path: Path | None = None) -> list[Segment]:
+              aligner_path: Path | None = None,
+              on_warning: WarningCallback | None = None) -> list[Segment]:
     model_path = validate_model(model_path)
     aligner_path = validate_model(aligner_path or model_path.parent / ALIGNER_DIRECTORY, aligner=True)
     language_name = {"en": "English", "zh": "Chinese"}[language]
@@ -308,15 +324,25 @@ def recognize(audio: Path, model_path: Path, language: str, requested_device: st
         configure_audio_attention(model.model)
         faulthandler.cancel_dump_traceback_later()
         segments = []
+        unaligned = 0
+
+        def warn(message):
+            nonlocal unaligned
+            unaligned += 1
+            print(message, file=sys.stderr, flush=True)
+            if on_warning is not None:
+                on_warning(message)
+
         for index, (chunk, offset, text) in enumerate(transcripts):
             check_cancel()
             progress(f"逐词对齐 · {index + 1}/{len(transcripts)} · {device}", 71 + int(offset / total * 28))
             if text.strip():
                 with torch.inference_mode():
                     alignment = model.align(audio=(chunk, 16000), text=text, language=language_name)[0]
-                segments.extend(aligned_subtitles(text, alignment.items, offset, min(len(chunk) / 16000, total - offset)))
+                duration = min(len(chunk) / 16000, total - offset)
+                segments.extend(recoverable_alignment(text, alignment.items, offset, duration, warn))
         check_cancel()
-        progress("识别和时间对齐完成", 100)
+        progress(f"识别和时间对齐完成（{unaligned} 段未能定位，详见日志）" if unaligned else "识别和时间对齐完成", 100)
         return segments
     except torch.cuda.OutOfMemoryError as exc:
         raise RuntimeError("Qwen3 显存不足，请选择 CPU，或关闭其他占用显存的软件后重试。") from exc

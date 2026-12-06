@@ -234,7 +234,8 @@ def run_job(config: dict) -> None:
     if language not in {"en", "zh"}:
         raise ValueError("不支持的语言或任务")
     backend_options = {"aligner_path": Path(config["aligner_path"])} if config.get("aligner_path") else {}
-    backend = get_recognizer(config.get("recognizer", "qwen3"), **backend_options)
+    warnings = []
+    backend = get_recognizer(config.get("recognizer", "qwen3"), on_warning=warnings.append, **backend_options)
     model_path = resolve_model_path(config)
     if config.get("recognizer", "qwen3") == "qwen3":
         from .backends.qwen3 import ALIGNER_DIRECTORY, validate_model
@@ -281,7 +282,6 @@ def run_job(config: dict) -> None:
             os.replace(pending, output)
         else:
             publish_new_file(pending, output)
-    warnings = []
     if wav != kept_wav:
         try:
             wav.unlink()

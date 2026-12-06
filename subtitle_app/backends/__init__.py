@@ -8,6 +8,7 @@ from ..core import Segment
 
 ProgressCallback = Callable[[str, int], None]
 CancelCallback = Callable[[], None]
+WarningCallback = Callable[[str], None]
 
 
 class Recognizer(Protocol):
@@ -25,9 +26,10 @@ class Translator(Protocol):
                  check_cancel: CancelCallback) -> list[Segment]: ...
 
 
-def get_recognizer(name: str, *, aligner_path: Path | None = None) -> Recognizer:
+def get_recognizer(name: str, *, aligner_path: Path | None = None,
+                   on_warning: WarningCallback | None = None) -> Recognizer:
     if name == "qwen3":
         from functools import partial
         from .qwen3 import recognize
-        return partial(recognize, aligner_path=aligner_path)
+        return partial(recognize, aligner_path=aligner_path, on_warning=on_warning)
     raise ValueError(f"不支持的识别后端：{name}。可用后端：qwen3。")
